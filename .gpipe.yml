@@ -1,0 +1,18 @@
+binary: cash
+
+platforms:
+  linux_amd64:
+    path: ./dist/cash-linux-x86_64
+    name: cash-linux-x86_64
+  linux_arm64:
+    path: ./dist/cash-linux-aarch64
+    name: cash-linux-aarch64
+  darwin_amd64:
+    path: ./dist/cash-darwin-x86_64
+    name: cash-darwin-x86_64
+  darwin_arm64:
+    path: ./dist/cash-darwin-aarch64
+    name: cash-darwin-aarch64
+  windows_amd64:
+    path: ./dist/cash-windows-x86_64.exe
+    name: cash-windows-x86_64.exe
