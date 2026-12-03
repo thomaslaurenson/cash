@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -145,8 +148,8 @@ func TestHealth(t *testing.T) {
 	}
 }
 
-// TestHealthUnreachable checks that failing to reach Vault is not an
-// *APIError, which is what the auto route relies on to fall back.
+// TestHealthUnreachable checks that failing to reach Vault is an error, and not
+// an *APIError, which would claim Vault had answered.
 func TestHealthUnreachable(t *testing.T) {
 	t.Parallel()
 	srv, ca := startVault(t, &fakeVault{})
@@ -154,9 +157,8 @@ func TestHealthUnreachable(t *testing.T) {
 	c := newClient(t, Options{Address: srv.URL, CACert: ca})
 
 	_, err := c.Health(t.Context())
-	var unreachable *UnreachableError
-	if !errors.As(err, &unreachable) {
-		t.Errorf("Health() error = %v, want an *UnreachableError", err)
+	if err == nil {
+		t.Fatal("Health() error = nil, want an error when nothing answers")
 	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
@@ -383,5 +385,181 @@ func TestOneConnection(t *testing.T) {
 	}
 	if got := dials.Load(); got != 2 {
 		t.Errorf("dials after the idle close = %d, want 2", got)
+	}
+}
+
+const (
+	testCAKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH8SmMfJBsPzXJBvLKS+jkDMrLjX9eQbWlZWYS3vHugL"
+	testCert  = "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29t\n"
+)
+
+// fakeCA plays an SSH secrets engine mounted at ssh_ca_management, with no
+// signing key at ssh_ca_empty, answering without a token as Vault does.
+type fakeCA struct {
+	mu     sync.Mutex
+	paths  []string
+	tokens []string
+	signed map[string]string
+}
+
+func (f *fakeCA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.paths = append(f.paths, r.Method+" "+r.URL.EscapedPath())
+	f.tokens = append(f.tokens, r.Header.Get("X-Vault-Token"))
+	f.mu.Unlock()
+
+	switch r.Method + " " + r.URL.EscapedPath() {
+	case "GET /v1/ssh_ca_management/public_key", "GET /v1/team/a%20b/public_key":
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(testCAKey + "\n"))
+	case "GET /v1/ssh_ca_empty/public_key":
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errors":[]}`))
+	case "GET /v1/ssh_ca_broken/public_key":
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"errors":["internal error"]}`))
+	case "POST /v1/ssh_ca_management/sign/ssh_ca_management_role":
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if body["valid_principals"] == "root" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"errors":["root is not a valid value for valid_principals"]}`))
+			return
+		}
+		f.mu.Lock()
+		f.signed = body
+		f.mu.Unlock()
+		_, _ = w.Write([]byte(`{"data":{"serial_number":"1f","signed_key":` + strconv.Quote(testCert) + `}}`))
+	default:
+		// Without a token, a path that no SSH mount serves is refused rather
+		// than reported missing.
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errors":["permission denied"]}`))
+	}
+}
+
+func TestPublicKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		mount      string
+		wantPath   string
+		wantNoCA   bool
+		wantStatus int
+	}{
+		{name: "found", mount: "ssh_ca_management", wantPath: "/v1/ssh_ca_management/public_key"},
+		{name: "slashes at either end dropped", mount: "/ssh_ca_management/", wantPath: "/v1/ssh_ca_management/public_key"},
+		{name: "each segment escaped", mount: "team/a b", wantPath: "/v1/team/a%20b/public_key"},
+		{name: "no mount", mount: "ssh_ca_nope", wantNoCA: true},
+		{name: "no signing key", mount: "ssh_ca_empty", wantNoCA: true},
+		{name: "other failure", mount: "ssh_ca_broken", wantStatus: http.StatusInternalServerError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeCA{}
+			srv := httptest.NewTLSServer(f)
+			t.Cleanup(srv.Close)
+			c := newClient(t, Options{Address: srv.URL, CACert: certPEM(srv)})
+			c.UseToken(testToken)
+
+			key, err := c.PublicKey(t.Context(), tc.mount)
+			switch {
+			case tc.wantNoCA:
+				if !errors.Is(err, ErrNoCA) {
+					t.Fatalf("PublicKey(%q) error = %v, want ErrNoCA", tc.mount, err)
+				}
+			case tc.wantStatus != 0:
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) || apiErr.Status != tc.wantStatus {
+					t.Fatalf("PublicKey(%q) error = %v, want an *APIError with status %d", tc.mount, err, tc.wantStatus)
+				}
+			default:
+				if err != nil {
+					t.Fatalf("PublicKey(%q) error = %v", tc.mount, err)
+				}
+				if key != testCAKey {
+					t.Errorf("PublicKey(%q) = %q, want %q without the newline", tc.mount, key, testCAKey)
+				}
+				if got := f.paths[0]; got != "GET "+tc.wantPath {
+					t.Errorf("request = %q, want GET %s", got, tc.wantPath)
+				}
+			}
+			if f.tokens[0] != "" {
+				t.Errorf("token sent = %q, want none, so a missing mount reads as missing", f.tokens[0])
+			}
+		})
+	}
+}
+
+func TestSign(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		req  SignRequest
+		want map[string]string
+	}{
+		{
+			name: "role defaults",
+			req:  SignRequest{PublicKey: "ssh-ed25519 AAAA"},
+			want: map[string]string{"public_key": "ssh-ed25519 AAAA", "cert_type": "user"},
+		},
+		{
+			name: "principals and ttl",
+			req:  SignRequest{PublicKey: "ssh-ed25519 AAAA", Principals: []string{"admin", "deploy"}, TTL: 90 * time.Minute},
+			want: map[string]string{"public_key": "ssh-ed25519 AAAA", "cert_type": "user",
+				"valid_principals": "admin,deploy", "ttl": "5400s"},
+		},
+		{
+			name: "ttl rounded up to a second",
+			req:  SignRequest{PublicKey: "ssh-ed25519 AAAA", TTL: 1500 * time.Millisecond},
+			want: map[string]string{"public_key": "ssh-ed25519 AAAA", "cert_type": "user", "ttl": "2s"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &fakeCA{}
+			srv := httptest.NewTLSServer(f)
+			t.Cleanup(srv.Close)
+			c := newClient(t, Options{Address: srv.URL, CACert: certPEM(srv)})
+			c.UseToken(testToken)
+
+			cert, err := c.Sign(t.Context(), "ssh_ca_management", "ssh_ca_management_role", tc.req)
+			if err != nil {
+				t.Fatalf("Sign() error = %v", err)
+			}
+			if cert != testCert {
+				t.Errorf("Sign() = %q, want %q", cert, testCert)
+			}
+			if !maps.Equal(f.signed, tc.want) {
+				t.Errorf("request body = %v, want %v", f.signed, tc.want)
+			}
+			if f.tokens[0] != testToken {
+				t.Errorf("token sent = %q, want the client's", f.tokens[0])
+			}
+		})
+	}
+}
+
+func TestSignRefused(t *testing.T) {
+	t.Parallel()
+	f := &fakeCA{}
+	srv := httptest.NewTLSServer(f)
+	t.Cleanup(srv.Close)
+	c := newClient(t, Options{Address: srv.URL, CACert: certPEM(srv)})
+	c.UseToken(testToken)
+
+	_, err := c.Sign(t.Context(), "ssh_ca_management", "ssh_ca_management_role",
+		SignRequest{PublicKey: "ssh-ed25519 AAAA", Principals: []string{"root"}})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("Sign() error = %v, want an *APIError with status 400", err)
+	}
+	if want := "root is not a valid value"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Sign() error = %q, want Vault's message %q", err, want)
 	}
 }

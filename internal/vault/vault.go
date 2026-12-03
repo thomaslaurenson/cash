@@ -1,6 +1,6 @@
 // Package vault is a client for the few parts of Vault's HTTP API that cash
-// uses: the health check, logging in, and the token's own lookup and
-// revocation.
+// uses: the health check, logging in, an SSH CA's public key and signing, and
+// the token's own lookup and revocation.
 package vault
 
 import (
@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,6 +28,10 @@ const maxResponse = 1 << 20
 // healthPath asks a standby or performance standby node to answer 200 rather
 // than 429 or 473, so that any unsealed node counts as reachable.
 const healthPath = "sys/health?standbyok=true&perfstandbyok=true"
+
+// ErrNoCA reports that no SSH CA answers at a mount: there is no mount at that
+// path, it is not an SSH secrets engine, or it has no signing key yet.
+var ErrNoCA = errors.New("no SSH CA")
 
 // Options configures a Client.
 type Options struct {
@@ -142,13 +147,13 @@ type Health struct {
 	ClusterName string `json:"cluster_name"`
 }
 
-// Health checks that Vault is reachable, initialised and unsealed. No response
-// at all is an *UnreachableError. A node that is not initialised or is sealed
-// is an *APIError, since Vault was reached and answered.
+// Health checks that Vault is reachable, initialised and unsealed. A node that
+// is not initialised or is sealed is an *APIError, since Vault was reached and
+// answered.
 func (c *Client) Health(ctx context.Context) (*Health, error) {
 	status, body, err := c.send(ctx, http.MethodGet, healthPath, nil)
 	if err != nil {
-		return nil, &UnreachableError{Server: c.server, Err: err}
+		return nil, fmt.Errorf("reach %s: %w", c.server, err)
 	}
 	switch status {
 	case http.StatusOK:
@@ -253,6 +258,83 @@ func (c *Client) LookupSelf(ctx context.Context) (*Token, error) {
 	return &tok, nil
 }
 
+// PublicKey returns the public key of the SSH CA at mount, as one line in
+// authorized_keys form.
+//
+// It sends no token. Vault serves the key to anyone, which is what lets cash
+// find out a CA does not exist before asking for a password, and without a
+// token the answers are unambiguous: 403 for a path no SSH mount serves, 404
+// for an SSH mount with no signing key. Both are ErrNoCA. With a token, a path
+// that does not exist could also be a 403 about the token's policy.
+func (c *Client) PublicKey(ctx context.Context, mount string) (string, error) {
+	path := escapeMount(mount) + "/public_key"
+	status, body, err := c.do(ctx, "", http.MethodGet, path, nil)
+	if err != nil {
+		return "", fmt.Errorf("read CA key %q on %s: %w", mount, c.server, err)
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusForbidden, http.StatusNotFound:
+		return "", fmt.Errorf("%w at %q on %s", ErrNoCA, mount, c.server)
+	default:
+		return "", apiError(http.MethodGet, path, status, body)
+	}
+	key := strings.TrimSpace(string(body))
+	if key == "" {
+		return "", fmt.Errorf("%w at %q on %s", ErrNoCA, mount, c.server)
+	}
+	return key, nil
+}
+
+// SignRequest is a user key to sign and what to sign it for.
+type SignRequest struct {
+	// PublicKey is the key to sign, in authorized_keys form.
+	PublicKey string
+
+	// Principals are the users the certificate is valid for. Empty leaves
+	// them to the role's default_user.
+	Principals []string
+
+	// TTL is the lifetime asked for, rounded up to a whole second. Zero leaves
+	// it to the role.
+	TTL time.Duration
+}
+
+// Sign asks the SSH CA at mount to sign a user key under role, and returns the
+// certificate as one line in authorized_keys form. Extensions are not asked
+// for, so the certificate carries the role's default_extensions.
+func (c *Client) Sign(ctx context.Context, mount, role string, r SignRequest) (string, error) {
+	path := escapeMount(mount) + "/sign/" + url.PathEscape(role)
+	fields := map[string]string{"public_key": r.PublicKey, "cert_type": "user"}
+	if len(r.Principals) > 0 {
+		fields["valid_principals"] = strings.Join(r.Principals, ",")
+	}
+	if r.TTL > 0 {
+		seconds := (r.TTL + time.Second - 1) / time.Second
+		fields["ttl"] = strconv.FormatInt(int64(seconds), 10) + "s"
+	}
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return "", err
+	}
+	status, body, err := c.send(ctx, http.MethodPost, path, payload)
+	if err != nil {
+		return "", fmt.Errorf("sign with %q on %s: %w", mount, c.server, err)
+	}
+	if status != http.StatusOK {
+		return "", apiError(http.MethodPost, path, status, body)
+	}
+	var resp struct {
+		Data struct {
+			SignedKey string `json:"signed_key"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil || resp.Data.SignedKey == "" {
+		return "", fmt.Errorf("sign with %q on %s: no certificate in the response", mount, c.server)
+	}
+	return resp.Data.SignedKey, nil
+}
+
 // RevokeSelf revokes the token the client holds and forgets it.
 func (c *Client) RevokeSelf(ctx context.Context) error {
 	const path = "auth/token/revoke-self"
@@ -268,14 +350,19 @@ func (c *Client) RevokeSelf(ctx context.Context) error {
 	return nil
 }
 
-// send makes one request to path under /v1/, returning the status and body. An
-// error means no response arrived: Vault was not reached, or the connection
-// failed partway.
+// send makes one request to path under /v1/ with the client's token, returning
+// the status and body. An error means no response arrived: Vault was not
+// reached, or the connection failed partway.
+func (c *Client) send(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
+	return c.do(ctx, c.token, method, path, payload)
+}
+
+// do is send with the token to use given, empty for none.
 //
 // path arrives escaped, with any query attached. It is appended as text rather
 // than through url.JoinPath, which cleans "." and ".." out of its arguments and
 // would rewrite a user name that happened to be one.
-func (c *Client) send(ctx context.Context, method, path string, payload []byte) (int, []byte, error) {
+func (c *Client) do(ctx context.Context, token, method, path string, payload []byte) (int, []byte, error) {
 	target := strings.TrimRight(c.base.String(), "/") + "/v1/" + path
 	logPath, _, _ := strings.Cut(path, "?")
 
@@ -290,8 +377,8 @@ func (c *Client) send(ctx context.Context, method, path string, payload []byte) 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.token != "" {
-		req.Header.Set("X-Vault-Token", c.token)
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
 	}
 
 	started := time.Now()
@@ -317,26 +404,18 @@ func (c *Client) send(ctx context.Context, method, path string, payload []byte) 
 	return resp.StatusCode, data, nil
 }
 
-// UnreachableError reports that a health check got no response: Vault was not
-// reached, or the connection failed before it answered. It is what tells a
-// route that does not reach Vault from a Vault that answered with an error.
-type UnreachableError struct {
-	Server string
-	Err    error
+// escapeMount escapes each segment of a mount path, which can itself contain
+// "/", and drops the slashes at either end.
+func escapeMount(mount string) string {
+	segments := strings.Split(strings.Trim(mount, "/"), "/")
+	for i, seg := range segments {
+		segments[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segments, "/")
 }
 
-// Error names the server and the reason no response came back.
-func (e *UnreachableError) Error() string {
-	return fmt.Sprintf("reach %s: %v", e.Server, e.Err)
-}
-
-// Unwrap returns the reason, so a caller can still match on it.
-func (e *UnreachableError) Unwrap() error {
-	return e.Err
-}
-
-// APIError is a response from Vault reporting a failure. Vault was reached, so
-// it is never a reason to try another route.
+// APIError is a response from Vault reporting a failure. Vault was reached and
+// answered, so sending the same request again would get the same answer.
 type APIError struct {
 	Method string
 	Path   string

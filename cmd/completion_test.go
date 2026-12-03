@@ -53,7 +53,7 @@ func complete(t *testing.T, args ...string) ([]string, cobra.ShellCompDirective)
 	return names, directive
 }
 
-func TestCompleteTargets(t *testing.T) {
+func TestCompleteFavourites(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -62,7 +62,7 @@ func TestCompleteTargets(t *testing.T) {
 	}{
 		{name: "first argument offers the subcommands", args: []string{""}, want: []string{"version"}},
 		{name: "a prefix narrows the subcommands", args: []string{"v"}, want: []string{"version"}},
-		{name: "after a target nothing is offered", args: []string{"mgmt", ""}},
+		{name: "after a favourite nothing is offered", args: []string{"mgmt", ""}},
 	}
 
 	for _, tc := range tests {
@@ -78,7 +78,7 @@ func TestCompleteTargets(t *testing.T) {
 				t.Errorf("complete(%q) = %v, want nothing", tc.args, got)
 			}
 			if directive != cobra.ShellCompDirectiveNoFileComp {
-				t.Errorf("complete(%q) directive = %v, want NoFileComp, since a target is never a file",
+				t.Errorf("complete(%q) directive = %v, want NoFileComp, since a favourite is never a file",
 					tc.args, directive)
 			}
 		})

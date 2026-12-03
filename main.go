@@ -27,7 +27,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	root := cmd.NewRootCmd(home, os.Getenv, os.Stdin, os.Stdout, os.Stderr)
+	root := cmd.NewRootCmd(home, os.Stdin, os.Stdout, os.Stderr)
 	if err := root.ExecuteContext(ctx); err != nil {
 		// Asked of the context rather than the error, because a cancelled
 		// operation reports its own symptom instead of the cancellation: a
