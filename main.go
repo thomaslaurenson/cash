@@ -40,6 +40,12 @@ func main() {
 		if errors.As(err, &ec) {
 			os.Exit(ec.Code)
 		}
+		// Backing out is not a failure worth a [!] line, but it still exits 1:
+		// nothing was signed, and "cash mgmt && ssh host" must not carry on.
+		if errors.Is(err, cmd.ErrCancelled) {
+			fmt.Fprintln(os.Stderr, "[*] cancelled")
+			os.Exit(1)
+		}
 		fmt.Fprintf(os.Stderr, "[!] %v\n", err)
 		os.Exit(1)
 	}

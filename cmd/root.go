@@ -5,13 +5,20 @@ package cmd
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/thomaslaurenson/cash/internal/ui"
 )
 
 // errNotImplemented is what the bare invocation returns until signing exists.
 var errNotImplemented = errors.New("signing is not implemented yet")
+
+// ErrCancelled is returned when the person backs out of a prompt. The entry
+// point reports it as cancelled and exits 1, since nothing was signed.
+var ErrCancelled = ui.ErrCancelled
 
 // ExitCodeError is returned by a command that has already produced its output
 // and needs to set the process exit code itself.
@@ -33,6 +40,11 @@ type App struct {
 	// in is a file rather than a reader because a prompt needs its file
 	// descriptor to turn off echo and switch to raw mode.
 	in *os.File
+
+	// debug is set by --debug, and logger is built from it before a command
+	// runs.
+	debug  bool
+	logger *slog.Logger
 }
 
 // NewRootCmd builds the command tree, reading answers from in and writing
@@ -49,6 +61,7 @@ func NewRootCmd(home string, getenv func(string) string, in *os.File, out, errw 
 		home:   home,
 		getenv: getenv,
 		in:     in,
+		logger: slog.New(slog.DiscardHandler),
 	}
 
 	root := &cobra.Command{
@@ -59,6 +72,9 @@ func NewRootCmd(home string, getenv func(string) string, in *os.File, out, errw 
 		SilenceUsage:      true,
 		Version:           Version,
 		ValidArgsFunction: a.completeTargets,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			a.logger = newLogger(cmd.ErrOrStderr(), a.debug)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.runSign(cmd, args)
 		},
@@ -66,9 +82,28 @@ func NewRootCmd(home string, getenv func(string) string, in *os.File, out, errw 
 	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errw)
+	root.PersistentFlags().BoolVar(&a.debug, "debug", false, "write diagnostics to stderr")
 
-	root.AddCommand(newVersionCmd())
+	root.AddCommand(newVersionCmd(), a.newSpikeCmd())
 	return root
+}
+
+// newLogger returns the logger for diagnostics, which go to w. A run logs
+// nothing below a warning unless debug is set, so a script sees only the
+// answer.
+func newLogger(w io.Writer, debug bool) *slog.Logger {
+	level := slog.LevelWarn
+	if debug {
+		level = slog.LevelDebug
+	}
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+}
+
+// isTerminal reports whether w is a terminal. Only the process's own streams
+// can be one, so a writer a test supplies never is.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && ui.IsTerminal(f)
 }
 
 // runSign is the bare invocation, which signs each target named in args.

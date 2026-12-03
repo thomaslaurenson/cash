@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,24 +14,41 @@ import (
 func noEnv(string) string { return "" }
 
 // run builds the command tree over a fresh home directory and executes args,
-// capturing both streams.
+// with nothing in the environment and nothing on stdin.
+func run(t *testing.T, args ...string) (stdout, stderr string, runErr error) {
+	t.Helper()
+	return runWith(t, nil, "", args...)
+}
+
+// runWith builds the command tree over a fresh home directory and executes
+// args with env as the environment and input on stdin, capturing both
+// streams.
 //
 // A fresh tree per call rather than a shared one: flag values persist on a
 // cobra command after Execute, so a reused tree leaks state between subtests.
 //
-// Input is /dev/null, which makes the tree non-interactive exactly as a piped
+// Stdin is a file, which makes the tree non-interactive exactly as a piped
 // invocation is, so a command that would otherwise prompt takes its other path.
-func run(t *testing.T, args ...string) (stdout, stderr string, runErr error) {
+func runWith(t *testing.T, env map[string]string, input string, args ...string) (stdout, stderr string, runErr error) {
 	t.Helper()
 
-	in, err := os.Open(os.DevNull)
+	path := filepath.Join(t.TempDir(), "stdin")
+	if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+		t.Fatalf("write stdin: %v", err)
+	}
+	in, err := os.Open(path)
 	if err != nil {
-		t.Fatalf("opening %s: %v", os.DevNull, err)
+		t.Fatalf("open stdin: %v", err)
 	}
 	t.Cleanup(func() { _ = in.Close() })
 
+	getenv := noEnv
+	if env != nil {
+		getenv = func(key string) string { return env[key] }
+	}
+
 	var out, errOut bytes.Buffer
-	root := NewRootCmd(t.TempDir(), noEnv, in, &out, &errOut)
+	root := NewRootCmd(t.TempDir(), getenv, in, &out, &errOut)
 	root.SetArgs(args)
 	runErr = root.ExecuteContext(t.Context())
 
@@ -87,9 +105,12 @@ func TestRootHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run(--help) error = %v", err)
 	}
-	for _, want := range []string{"cash [target...]", "version", "completion"} {
+	for _, want := range []string{"cash [target...]", "version", "completion", "--debug"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("help = %q, want it to mention %q", stdout, want)
 		}
+	}
+	if strings.Contains(stdout, "spike") {
+		t.Errorf("help = %q, want the spike command hidden", stdout)
 	}
 }
