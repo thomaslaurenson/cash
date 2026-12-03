@@ -58,6 +58,8 @@ func newVersionCmd() *cobra.Command {
 		Use:   "version",
 		Short: "Print the cash version",
 		Args:  cobra.NoArgs,
+		// Replaces the root's, so printing the version sets nothing else up.
+		PersistentPreRun: func(*cobra.Command, []string) {},
 		Run: func(cmd *cobra.Command, _ []string) {
 			fmt.Fprintf(cmd.OutOrStdout(), "cash version %s\n", Version)
 		},

@@ -43,7 +43,7 @@ jobs:
           gh release create dev \
             --target "${GITHUB_SHA}" \
             --title "Dev (Pre-release)" \
-            --notes "Built from commit ${GITHUB_SHA}" \
+            --notes "Built from commit [${GITHUB_SHA}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})" \
             --prerelease \
             dist/cash-*
         env:

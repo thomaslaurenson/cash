@@ -27,7 +27,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	root := cmd.NewRootCmd(home, os.Getenv, os.Stdin, os.Stdout, os.Stderr)
+	root := cmd.NewRootCmd(home, os.Stdin, os.Stdout, os.Stderr)
 	if err := root.ExecuteContext(ctx); err != nil {
 		// Asked of the context rather than the error, because a cancelled
 		// operation reports its own symptom instead of the cancellation: a
@@ -39,6 +39,12 @@ func main() {
 		var ec *cmd.ExitCodeError
 		if errors.As(err, &ec) {
 			os.Exit(ec.Code)
+		}
+		// Backing out is not a failure worth a [!] line, but it still exits 1:
+		// nothing was signed, and "cash mgmt && ssh host" must not carry on.
+		if errors.Is(err, cmd.ErrCancelled) {
+			fmt.Fprintln(os.Stderr, "[*] cancelled")
+			os.Exit(1)
 		}
 		fmt.Fprintf(os.Stderr, "[!] %v\n", err)
 		os.Exit(1)
