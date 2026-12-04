@@ -58,7 +58,7 @@ func runHome(t *testing.T, home, input string, args ...string) (stdout, stderr s
 	t.Cleanup(func() { _ = in.Close() })
 
 	var out, errOut bytes.Buffer
-	root := NewRootCmd(home, in, &out, &errOut)
+	root := NewRootCmd(home, false, in, &out, &errOut)
 	root.SetArgs(args)
 	runErr = root.ExecuteContext(t.Context())
 
@@ -105,13 +105,21 @@ const (
 )
 
 // fakeVault plays the parts of Vault a sign uses: one user who logs in at any
-// auth path, and SSH CAs at ssh_ca_management, ssh_ca_deploy and team/infra,
-// each with a role named after its mount and one named signer, which allow
-// the principals admin and deploy. It signs with a real CA key, so what it
-// returns is a certificate ssh would accept.
+// auth path, and SSH CAs at ssh_ca_management, ssh_ca_deploy and team/infra.
+// Each has a role named after its mount, and the roles in fakeRoles, all of
+// which sign for the principals admin and deploy. It signs with a real CA key,
+// so what it returns is a certificate ssh would accept.
 type fakeVault struct {
 	// healthStatus is what the health check answers; zero means 200.
 	healthStatus int
+
+	// listRoles and readRoles grant the list and read capabilities on every
+	// mount's roles, which users often do not have.
+	listRoles bool
+	readRoles bool
+
+	// unsignable are mounts the token's policy does not let it sign with.
+	unsignable []string
 
 	ca ssh.Signer
 
@@ -135,6 +143,26 @@ func newFakeVault(t *testing.T) *fakeVault {
 }
 
 var fakeMounts = []string{"ssh_ca_management", "ssh_ca_deploy", "team/infra"}
+
+// fakeRoles are the roles every mount lists, by the allowed_users each reads
+// back with. Every one has deploy as its default user.
+var fakeRoles = map[string]string{
+	"signer":    "admin,deploy,{{identity.entity.name}}",
+	"templated": "{{identity.entity.aliases.auth_userpass_1234.name}}",
+	"anyone":    "*",
+}
+
+// fakeRoleNames are the names of fakeRoles, sorted as Vault lists them.
+var fakeRoleNames = []string{"anyone", "signer", "templated"}
+
+// canSign reports whether the token may sign with role on mount.
+func (f *fakeVault) canSign(mount, role string) bool {
+	if !slices.Contains(fakeMounts, mount) || slices.Contains(f.unsignable, mount) {
+		return false
+	}
+	_, ok := fakeRoles[role]
+	return ok || role == mount+"_role"
+}
 
 func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token := r.Header.Get("X-Vault-Token")
@@ -176,6 +204,39 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(ssh.MarshalAuthorizedKey(f.ca.PublicKey()))
 	case r.Method == http.MethodPost && strings.Contains(path, "/sign/") && authorised:
 		f.sign(w, r, path)
+	case r.Method == http.MethodGet && path == "sys/internal/ui/mounts" && authorised:
+		secret := map[string]any{"secret/": map[string]string{"type": "kv"}}
+		for _, m := range fakeMounts {
+			secret[m+"/"] = map[string]string{"type": "ssh", "description": "CA for " + m}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"secret": secret}})
+	case r.Method == http.MethodPost && path == "sys/capabilities-self" && authorised:
+		var body struct {
+			Paths []string `json:"paths"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		data := map[string][]string{}
+		for _, p := range body.Paths {
+			mount, role, _ := strings.Cut(p, "/sign/")
+			data[p] = []string{"deny"}
+			if f.canSign(mount, role) {
+				data[p] = []string{"update"}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/roles") && r.URL.Query().Get("list") == "true" &&
+		authorised && f.listRoles:
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"keys": fakeRoleNames}})
+	case r.Method == http.MethodGet && strings.Contains(path, "/roles/") && authorised && f.readRoles:
+		role, _ := url.PathUnescape(path[strings.LastIndex(path, "/roles/")+len("/roles/"):])
+		users, ok := fakeRoles[role]
+		if !ok {
+			vaultError(w, http.StatusNotFound, "")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"allowed_users": users, "default_user": "deploy",
+		}})
 	default:
 		vaultError(w, http.StatusForbidden, "permission denied")
 	}
@@ -185,7 +246,7 @@ func (f *fakeVault) sign(w http.ResponseWriter, r *http.Request, path string) {
 	i := strings.LastIndex(path, "/sign/")
 	mount := path[:i]
 	role, _ := url.PathUnescape(path[i+len("/sign/"):])
-	if !slices.Contains(fakeMounts, mount) || (role != mount+"_role" && role != "signer") {
+	if !f.canSign(mount, role) {
 		vaultError(w, http.StatusBadRequest, "unknown role: "+role)
 		return
 	}
@@ -336,17 +397,10 @@ func TestSign(t *testing.T) {
 			wantRequest: "POST team/infra/sign/signer", wantLogins: 1, wantRevoked: true,
 		},
 		{
-			name: "principals repeated",
-			args: signArgs("--role", "signer", "--principal", "admin", "--principal", "deploy",
-				"--ca", "ssh_ca_management"),
-			wantKeys: []string{"keys/ssh_ca_management"}, wantPrincipals: []string{"admin", "deploy"},
-			wantLogins: 1, wantRevoked: true,
-		},
-		{
-			name:     "principals comma-separated",
-			args:     signArgs("--role", "signer", "-n", "admin, deploy", "--ca", "ssh_ca_management"),
-			wantKeys: []string{"keys/ssh_ca_management"}, wantPrincipals: []string{"admin", "deploy"},
-			wantLogins: 1, wantRevoked: true,
+			name:     "principal long form",
+			args:     signArgs("--role", "signer", "--principal", " deploy ", "--ca", "ssh_ca_management"),
+			wantKeys: []string{"keys/ssh_ca_management"}, wantPrincipals: []string{"deploy"},
+			wantBody: map[string]string{"valid_principals": "deploy"}, wantLogins: 1, wantRevoked: true,
 		},
 		{
 			name:     "ttl",
@@ -560,6 +614,10 @@ func TestSignRejects(t *testing.T) {
 		{name: "no principal", args: []string{"--address", "VAULT", "--method", "token", "--password-stdin",
 			"--role", "signer", "--ca", "x"}, want: "--principal"},
 		{name: "negative ttl", args: append(slices.Clone(ready), "--ttl", "-1h", "--ca", "x"), want: "--ttl"},
+		// Vault reads a comma as separating principals, and a certificate is
+		// signed for one.
+		{name: "two principals", args: []string{"--address", "VAULT", "--method", "token", "--password-stdin",
+			"--role", "signer", "-n", "admin,deploy", "--ca", "x"}, want: `--principal "admin,deploy"`},
 		{name: "CA climbing out", args: append(slices.Clone(ready), "--ca", "../x"), want: `"../x"`},
 		{name: "CA with an empty segment", args: append(slices.Clone(ready), "--ca", "a//b"), want: `"a//b"`},
 		{name: "CA with a trailing slash", args: append(slices.Clone(ready), "--ca", "ssh_ca_management/"),

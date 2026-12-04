@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
 
 	"golang.org/x/term"
 )
@@ -18,20 +17,47 @@ import (
 // markQuestion marks a line that asks for an answer.
 const markQuestion = "[?]"
 
-// Key codes read in raw mode, where the terminal driver stops turning Ctrl-C
-// into a signal and hands it over as a byte.
-const (
-	keyCtrlC    = 3
-	keyCtrlD    = 4
-	keyLineFeed = 10
-	keyEnter    = 13
-)
-
 // Errors reported when a prompt cannot run or the person backs out of it.
 var (
 	ErrCancelled   = errors.New("cancelled")
 	ErrNotTerminal = errors.New("stdin is not a terminal")
+	ErrNoItems     = errors.New("nothing to choose from")
 )
+
+// Default terminal size, for a dimension that cannot be measured.
+const (
+	defaultWidth  = 80
+	defaultHeight = 24
+)
+
+// Size is the terminal size a menu is laid out within.
+type Size struct {
+	Width  int
+	Height int
+}
+
+// TerminalSize returns the size of f, or the default for anything it cannot
+// measure, such as when f is not a terminal. Ask it of the stream the menus
+// are drawn on, which decides how much room a line has.
+func TerminalSize(f *os.File) Size {
+	w, h, err := term.GetSize(int(f.Fd()))
+	if err != nil {
+		return Size{}.orDefault()
+	}
+	return Size{Width: w, Height: h}.orDefault()
+}
+
+// orDefault fills in a dimension that is missing or nonsensical. A width of
+// zero would clip every line to nothing rather than fail visibly.
+func (s Size) orDefault() Size {
+	if s.Width <= 0 {
+		s.Width = defaultWidth
+	}
+	if s.Height <= 0 {
+		s.Height = defaultHeight
+	}
+	return s
+}
 
 // UI draws prompts on one stream and reads the answers from another.
 //
@@ -46,13 +72,58 @@ type UI struct {
 	in *bufio.Reader
 
 	out         io.Writer
+	size        Size
+	palette     Palette
 	interactive bool
 }
 
-// New returns a UI reading answers from in and drawing prompts on out.
-// interactive says whether a person is there to answer.
-func New(in *os.File, out io.Writer, interactive bool) *UI {
-	return &UI{file: in, in: bufio.NewReader(in), out: out, interactive: interactive}
+// New returns a UI reading answers from in and drawing prompts on out, with
+// menus laid out within size and styled with palette. interactive says
+// whether a person is there to answer.
+func New(in *os.File, out io.Writer, interactive bool, size Size, palette Palette) *UI {
+	return &UI{
+		file:        in,
+		in:          bufio.NewReader(in),
+		out:         out,
+		size:        size.orDefault(),
+		palette:     palette,
+		interactive: interactive,
+	}
+}
+
+// Palette styles the text of a menu with ANSI escapes, or leaves it plain.
+//
+// The styles are muted, bold and dim only. They are decoration on what the
+// words already say, so a menu reads the same without them. The zero Palette
+// writes nothing, which is right for any stream nothing has said can show
+// styling.
+type Palette struct {
+	enabled bool
+}
+
+// NewPalette returns a palette that styles text only when enabled.
+func NewPalette(enabled bool) Palette {
+	return Palette{enabled: enabled}
+}
+
+// Bold renders text worth picking out of a line, such as what a filter
+// matched.
+func (p Palette) Bold(s string) string {
+	return p.wrap("1", s)
+}
+
+// Dim renders secondary text, such as the detail beside a menu label.
+func (p Palette) Dim(s string) string {
+	return p.wrap("2", s)
+}
+
+// wrap styles s, leaving it bare when styling is off or s is empty, so that a
+// padded column never gains escapes around nothing.
+func (p Palette) wrap(code, s string) string {
+	if !p.enabled || s == "" {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
 // IsTerminal reports whether f is a terminal.
@@ -144,126 +215,5 @@ func (u *UI) await(ctx context.Context, state *term.State, read func() (string, 
 			_ = term.Restore(int(u.file.Fd()), state)
 		}
 		return "", ctx.Err()
-	}
-}
-
-// Proceed shows prompt and waits for Enter with the terminal in raw mode, as
-// the pickers do. It returns ErrCancelled for Ctrl-C, Ctrl-D or q.
-//
-// Raw mode is the point. The driver hands Ctrl-C over as a byte rather than
-// signalling the foreground process group, so ssh carrying a tunnel to Vault
-// never hears it, and the tunnel is still there for revoking the token.
-func (u *UI) Proceed(ctx context.Context, prompt string) error {
-	if !u.interactive {
-		return ErrNotTerminal
-	}
-	fd := int(u.file.Fd())
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		return fmt.Errorf("switch the terminal to raw mode: %w", err)
-	}
-	fmt.Fprint(u.out, markQuestion+" "+prompt)
-
-	err = u.waitForEnter(ctx)
-	_ = term.Restore(fd, state)
-	fmt.Fprintln(u.out)
-	return err
-}
-
-func (u *UI) waitForEnter(ctx context.Context) error {
-	keys := newKeySource(u.in)
-	defer keys.close()
-	for {
-		r, ok := keys.next(ctx)
-		if !ok {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			return ErrCancelled
-		}
-		switch r {
-		case keyEnter, keyLineFeed:
-			return nil
-		case keyCtrlC, keyCtrlD, 'q':
-			return ErrCancelled
-		}
-	}
-}
-
-// keySource reads runes one at a time on request.
-//
-// The reading happens in a goroutine, because a terminal read cannot be
-// interrupted and a prompt still has to return when its context is cancelled.
-// It must not be left reading once the prompt has returned, though: the next
-// thing to want the terminal may be ssh asking for a passphrase, and a read
-// still waiting here would take the keystrokes. Reading one rune per request,
-// rather than reading ahead in a loop, is what bounds it: between requests the
-// goroutine waits on a channel rather than on the terminal.
-type keySource struct {
-	// req asks for one rune. It is unbuffered, so a read starts only once next
-	// is committed to waiting for the answer.
-	req  chan struct{}
-	keys chan rune
-
-	// stop ends the goroutine; done is closed once it has ended.
-	stop chan struct{}
-	done chan struct{}
-	once sync.Once
-}
-
-func newKeySource(in *bufio.Reader) *keySource {
-	s := &keySource{
-		req:  make(chan struct{}),
-		keys: make(chan rune),
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
-	}
-	go s.run(in)
-	return s
-}
-
-func (s *keySource) run(in *bufio.Reader) {
-	defer close(s.done)
-	for {
-		select {
-		case <-s.stop:
-			return
-		case <-s.req:
-		}
-		r, _, err := in.ReadRune()
-		if err != nil {
-			return
-		}
-		select {
-		case s.keys <- r:
-		case <-s.stop:
-			return
-		}
-	}
-}
-
-// close stops the reader. A read already in flight is one a prompt asked for
-// and then abandoned, which happens only when its context was cancelled.
-func (s *keySource) close() {
-	s.once.Do(func() { close(s.stop) })
-}
-
-// next asks for the following rune, reporting false when the reader has
-// stopped or ctx is cancelled.
-func (s *keySource) next(ctx context.Context) (rune, bool) {
-	select {
-	case s.req <- struct{}{}:
-	case <-s.done:
-		return 0, false
-	case <-ctx.Done():
-		return 0, false
-	}
-	select {
-	case r := <-s.keys:
-		return r, true
-	case <-s.done:
-		return 0, false
-	case <-ctx.Done():
-		return 0, false
 	}
 }

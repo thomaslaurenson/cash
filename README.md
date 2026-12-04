@@ -18,7 +18,7 @@ Why not use the Vault CLI? It can sign a key with `vault write <mount>/sign/<rol
 
 **cash is designed to do exactly what its arguments and config say.** It does not guess a value. It does not try one route to Vault and fall back to another. At a terminal it asks for anything it was not given. Without a terminal, a missing value is an error that names the flag to pass, so a script fails at once instead of hanging.
 
-cash is in development, and no release has been published yet. Signing with a vault given entirely by flags works today, directly or through a jump host, and is tested on Linux against Vault 2.2.2. The config file, favourites and menus are designed but not built yet. Nor are the `init`, `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
+cash is in development, and no release has been published yet. Signing with a vault given entirely by flags works today, directly or through a jump host, and is tested on Linux against Vault 2.2.2. At a terminal, cash asks for a CA, role or principal it was not given, from menus of what Vault offers. The config file, favourites, and the menus of favourites and vaults are designed but not built yet. Nor are the `init`, `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
 
 ## Installation
 
@@ -228,7 +228,7 @@ printf '%s\n' "$VAULT_TOKEN" | cash --address https://vault.example.org \
      --json --ca ssh_ca_deploy
 ```
 
-cash reads no environment variables for its settings, including the Vault CLI's `VAULT_ADDR` and `VAULT_TOKEN`. A variable left set for another tool cannot redirect a login or supply a token. To use one, pipe it as above.
+cash reads no environment variables for its settings, including the Vault CLI's `VAULT_ADDR` and `VAULT_TOKEN`. A variable left set for another tool cannot redirect a login or supply a token. To use one, pipe it as above. The one variable cash reads is `NO_COLOR`, which turns off the colour in its menus and changes nothing else.
 
 `--json` prints an array with one object per target, in target order:
 
@@ -237,7 +237,7 @@ cash reads no environment variables for its settings, including the Vault CLI's 
 | `vault` | The vault's name in the config, or the address of a one-off vault |
 | `ca` | The CA's mount path |
 | `role` | The role it signed with |
-| `principals` | The principals on the certificate |
+| `principal` | The principal the certificate was signed for |
 | `key` | The private key path |
 | `certificate` | The certificate path |
 | `valid_after`, `valid_before` | When the certificate is valid, as RFC 3339 times |
@@ -260,7 +260,7 @@ These go on the bare invocation, which signs:
 |---|---|---|
 | `--ca` | CA to sign with, by its mount path; repeatable | Chosen from a menu at a terminal |
 | `--vault` | Configured vault the `--ca` targets are on | The only vault, at a terminal |
-| `--principal`, `-n` | Principal to sign for, repeatable or comma-separated | Chosen from the role at a terminal |
+| `--principal`, `-n` | Principal to sign for, one per certificate | Chosen from the role at a terminal |
 | `--role` | Role to sign with, where `{mount}` stands for the mount path | The vault's `role`, else chosen at a terminal |
 | `--ttl` | Requested lifetime, sent to Vault as given | The role's default |
 | `--key` | Existing private key to sign instead of `<key_dir>/<name>` | |
@@ -360,13 +360,13 @@ As flags, that is `--address https://10.0.0.10 --tls-server-name vault.example.o
       "vault": "prod",
       "ca": "ssh_ca_management",
       "role": "ssh_ca_management_role",
-      "principals": ["admin"]
+      "principal": "admin"
     }
   ]
 }
 ```
 
-Only `name`, `vault` and `ca` are required. `--save` records the role and principals the sign used, so the favourite signs without asking Vault for them again.
+Only `name`, `vault` and `ca` are required. `--save` records the role and principal the sign used, so the favourite signs without asking Vault for them again.
 
 ### Files cash writes
 

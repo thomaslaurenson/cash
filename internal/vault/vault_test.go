@@ -508,10 +508,10 @@ func TestSign(t *testing.T) {
 			want: map[string]string{"public_key": "ssh-ed25519 AAAA", "cert_type": "user"},
 		},
 		{
-			name: "principals and ttl",
-			req:  SignRequest{PublicKey: "ssh-ed25519 AAAA", Principals: []string{"admin", "deploy"}, TTL: 90 * time.Minute},
+			name: "principal and ttl",
+			req:  SignRequest{PublicKey: "ssh-ed25519 AAAA", Principal: "admin", TTL: 90 * time.Minute},
 			want: map[string]string{"public_key": "ssh-ed25519 AAAA", "cert_type": "user",
-				"valid_principals": "admin,deploy", "ttl": "5400s"},
+				"valid_principals": "admin", "ttl": "5400s"},
 		},
 		{
 			name: "ttl rounded up to a second",
@@ -554,7 +554,7 @@ func TestSignRefused(t *testing.T) {
 	c.UseToken(testToken)
 
 	_, err := c.Sign(t.Context(), "ssh_ca_management", "ssh_ca_management_role",
-		SignRequest{PublicKey: "ssh-ed25519 AAAA", Principals: []string{"root"}})
+		SignRequest{PublicKey: "ssh-ed25519 AAAA", Principal: "root"})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
 		t.Fatalf("Sign() error = %v, want an *APIError with status 400", err)

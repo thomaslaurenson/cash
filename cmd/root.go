@@ -43,6 +43,9 @@ type App struct {
 	// descriptor to turn off echo and switch to raw mode.
 	in *os.File
 
+	// noColour says whether NO_COLOR is set, which keeps the menus plain.
+	noColour bool
+
 	// debug is set by --debug, and logger is built from it before a command
 	// runs.
 	debug  bool
@@ -52,17 +55,18 @@ type App struct {
 // NewRootCmd builds the command tree, reading answers from in and writing
 // output to out and errw.
 //
-// home is read from the process by the entry point and passed in, so that
-// nothing under internal has to look it up for itself. No setting comes from
-// the environment, so nothing else is.
+// home and noColour, whether NO_COLOR is set, are read from the process by the
+// entry point and passed in, so that nothing below has to look them up for
+// itself. No setting comes from the environment, so nothing else is.
 //
 // The streams are parameters rather than the process ones so that a test can
 // build the same tree this binary does and read back what it wrote.
-func NewRootCmd(home string, in *os.File, out, errw io.Writer) *cobra.Command {
+func NewRootCmd(home string, noColour bool, in *os.File, out, errw io.Writer) *cobra.Command {
 	a := &App{
-		home:   home,
-		in:     in,
-		logger: slog.New(slog.DiscardHandler),
+		home:     home,
+		in:       in,
+		noColour: noColour,
+		logger:   slog.New(slog.DiscardHandler),
 	}
 
 	var f signFlags
@@ -109,6 +113,25 @@ func isTerminal(w io.Writer) bool {
 	return ok && ui.IsTerminal(f)
 }
 
+// progressWriter returns errw when it is a terminal, for [*] progress lines,
+// and a writer that discards them when it is not: nobody reads progress from a
+// log file.
+func progressWriter(errw io.Writer) io.Writer {
+	if isTerminal(errw) {
+		return errw
+	}
+	return io.Discard
+}
+
+// terminalSize measures the terminal menus are drawn on, w, or gives the
+// default size when w is not one.
+func terminalSize(w io.Writer) ui.Size {
+	if f, ok := w.(*os.File); ok {
+		return ui.TerminalSize(f)
+	}
+	return ui.Size{}
+}
+
 // vaultFlags are the flags named after a vault's settings.
 type vaultFlags struct {
 	address       string
@@ -139,7 +162,7 @@ type signFlags struct {
 	vault         vaultFlags
 	cas           []string
 	role          string
-	principals    []string
+	principal     string
 	ttl           time.Duration
 	keyDir        string
 	passwordStdin bool
@@ -149,7 +172,7 @@ func (f *signFlags) register(fl *pflag.FlagSet) {
 	// An array rather than a slice, so a comma stays part of the mount path
 	// instead of splitting one CA into two.
 	fl.StringArrayVar(&f.cas, "ca", nil, "CA to sign with, by its mount path, repeatable")
-	fl.StringSliceVarP(&f.principals, "principal", "n", nil, "principal to sign for, repeatable or comma-separated")
+	fl.StringVarP(&f.principal, "principal", "n", "", "principal to sign for")
 	fl.StringVar(&f.role, "role", "", "role to sign with, where {mount} stands for the mount path")
 	fl.DurationVar(&f.ttl, "ttl", 0, "requested certificate lifetime, such as 8h")
 	fl.StringVar(&f.keyDir, "key-dir", "", "where key pairs and certificates are written")
@@ -159,9 +182,17 @@ func (f *signFlags) register(fl *pflag.FlagSet) {
 
 // signSettings is what a sign does, once its flags are settled.
 type signSettings struct {
-	vault         vaultSettings
-	targets       []target
-	principals    []string
+	vault vaultSettings
+
+	// targets are the CAs named by --ca. With none, a CA is chosen from a
+	// menu after logging in.
+	targets []target
+
+	// keyDir is where a target's key pair goes, and principal what
+	// --principal named for every target.
+	keyDir    string
+	principal string
+
 	ttl           time.Duration
 	passwordStdin bool
 
@@ -171,12 +202,13 @@ type signSettings struct {
 }
 
 // target is one CA to sign with, resolved as far as it can be before
-// connecting.
+// connecting. An empty role or principal is chosen after logging in.
 type target struct {
 	// ca is the CA's mount path, which is also how messages name it.
-	ca   string
-	role string
-	key  string
+	ca        string
+	role      string
+	principal string
+	key       string
 }
 
 // outcome is how signing one target went: the key path, or why it failed.
@@ -185,7 +217,8 @@ type outcome struct {
 	err error
 }
 
-// runSign is the bare invocation, which signs with each CA named by --ca.
+// runSign is the bare invocation, which signs with each CA named by --ca, or
+// with one chosen from a menu.
 //
 // It prints the key path of every target that signed on out, in the order the
 // CAs were given, so that ssh -i "$(cash ...)" works. A target that fails does not
@@ -195,7 +228,10 @@ func (a *App) runSign(ctx context.Context, out, errw io.Writer, f signFlags, arg
 	if err != nil {
 		return err
 	}
-	u := ui.New(a.in, errw, s.interactive)
+	// Colour is only ever drawn in interactive mode, where a person reads the
+	// menus at a terminal.
+	colour := s.interactive && isTerminal(errw) && !a.noColour
+	u := ui.New(a.in, errw, s.interactive, terminalSize(errw), ui.NewPalette(colour))
 
 	outcomes, err := a.signOnVault(ctx, s, u, errw)
 	if err != nil {
@@ -215,10 +251,10 @@ func (a *App) runSign(ctx context.Context, out, errw io.Writer, f signFlags, arg
 	return nil
 }
 
-// signOnVault connects to the vault, logs in once and signs each target,
-// reporting each one as it signs or fails. An error is a failure of the vault
-// itself, such as no route to it or a refused login, and applies to every
-// target.
+// signOnVault connects to the vault, logs in once, asks for whatever the
+// targets still need and signs each one, reporting each as it signs or fails.
+// An error is a failure of the vault itself, such as no route to it or a
+// refused login, or the person backing out, and applies to every target.
 func (a *App) signOnVault(ctx context.Context, s signSettings, u *ui.UI, errw io.Writer) ([]outcome, error) {
 	r, err := a.connect(ctx, s.vault, s.interactive, errw)
 	if err != nil {
@@ -226,12 +262,13 @@ func (a *App) signOnVault(ctx context.Context, s signSettings, u *ui.UI, errw io
 	}
 	defer r.client.Close()
 
-	// Each CA's key is read before logging in, which needs no token, so that a
-	// CA that does not exist fails before a password is asked for.
-	outcomes := make([]outcome, len(s.targets))
-	caKeys := make([]ssh.PublicKey, len(s.targets))
+	// Each named CA's key is read before logging in, which needs no token, so
+	// that a CA that does not exist fails before a password is asked for.
+	targets := s.targets
+	outcomes := make([]outcome, len(targets))
+	caKeys := make([]ssh.PublicKey, len(targets))
 	pending := 0
-	for i, t := range s.targets {
+	for i, t := range targets {
 		caKeys[i], outcomes[i].err = a.caKey(ctx, r, t)
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -242,7 +279,7 @@ func (a *App) signOnVault(ctx context.Context, s signSettings, u *ui.UI, errw io
 		}
 		pending++
 	}
-	if pending == 0 {
+	if len(targets) > 0 && pending == 0 {
 		return outcomes, nil
 	}
 
@@ -251,18 +288,56 @@ func (a *App) signOnVault(ctx context.Context, s signSettings, u *ui.UI, errw io
 	}
 	defer a.revoke(ctx, r, errw)
 
-	for i, t := range s.targets {
+	progress := progressWriter(errw)
+	if len(targets) == 0 {
+		t, err := a.chooseCA(ctx, r, s, u, progress)
+		if err != nil {
+			return nil, err
+		}
+		key, err := a.caKey(ctx, r, t)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		targets = []target{t}
+		caKeys = []ssh.PublicKey{key}
+		outcomes = []outcome{{err: err}}
+		if err != nil {
+			fmt.Fprintf(errw, "[!] %s: %v\n", t.ca, err)
+			return outcomes, nil
+		}
+	}
+
+	// Every question is asked before anything is signed, so they come together
+	// rather than between the signs.
+	for i := range targets {
+		if outcomes[i].err != nil {
+			continue
+		}
+		err := a.discover(ctx, r, u, progress, &targets[i], len(targets) > 1)
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		if errors.Is(err, ErrCancelled) {
+			return nil, err
+		}
+		if err != nil {
+			outcomes[i].err = err
+			fmt.Fprintf(errw, "[!] %s: %v\n", targets[i].ca, err)
+		}
+	}
+
+	for i, t := range targets {
 		if outcomes[i].err != nil {
 			continue
 		}
 		rctx, cancel := r.requestContext(ctx)
 		res, err := signer.Sign(rctx, r.client, signer.Request{
-			Key:        t.key,
-			Mount:      t.ca,
-			Role:       t.role,
-			CAKey:      caKeys[i],
-			Principals: s.principals,
-			TTL:        s.ttl,
+			Key:       t.key,
+			Mount:     t.ca,
+			Role:      t.role,
+			CAKey:     caKeys[i],
+			Principal: t.principal,
+			TTL:       s.ttl,
 		})
 		cancel()
 		if err := ctx.Err(); err != nil {
@@ -325,44 +400,51 @@ func (a *App) signSettings(f signFlags, args []string) (signSettings, error) {
 		return s, fmt.Errorf("favourite %q cannot be used with --address: name the CA with --ca", args[0])
 	}
 
-	for _, p := range f.principals {
-		if p = strings.TrimSpace(p); p != "" {
-			s.principals = append(s.principals, p)
-		}
+	s.principal = strings.TrimSpace(f.principal)
+	if err := checkPrincipal(s.principal); err != nil {
+		return s, fmt.Errorf("--principal %w", err)
 	}
 	if s.ttl < 0 {
 		return s, fmt.Errorf("--ttl %s: want a positive duration", s.ttl)
 	}
 
-	keyDir := expandHome(a.home, firstSet(f.keyDir, filepath.Join(a.home, ".ssh")))
-	if len(f.cas) == 0 {
-		return s, errors.New("no CA given: pass --ca")
-	}
+	s.keyDir = expandHome(a.home, firstSet(f.keyDir, filepath.Join(a.home, ".ssh")))
 	for _, ca := range f.cas {
-		t, err := newTarget(ca, v, keyDir)
+		t, err := newTarget(ca, v, s.keyDir, s.principal)
 		if err != nil {
 			return s, err
 		}
 		s.targets = append(s.targets, t)
 	}
 
-	// Discovery is not built yet, so the role and principals must be named.
-	if v.role == "" {
-		return s, errors.New("no role given: pass --role")
-	}
-	if len(s.principals) == 0 {
-		return s, errors.New("no principal given: pass --principal")
-	}
-
+	// Without a terminal nothing can be chosen, so every choice needs its flag,
+	// even where Vault would offer only one option. A script that works today
+	// must not start signing with something else the day a second appears.
 	if !s.interactive {
-		if v.method != methodToken && v.username == "" {
+		switch {
+		case len(s.targets) == 0:
+			return s, errors.New("stdin is not a terminal, so pass --ca")
+		case v.role == "":
+			return s, errors.New("stdin is not a terminal, so pass --role")
+		case s.principal == "":
+			return s, errors.New("stdin is not a terminal, so pass --principal")
+		case v.method != methodToken && v.username == "":
 			return s, errors.New("stdin is not a terminal, so pass --username")
-		}
-		if !s.passwordStdin {
+		case !s.passwordStdin:
 			return s, errors.New("stdin is not a terminal, so pass --password-stdin")
 		}
 	}
 	return s, nil
+}
+
+// checkPrincipal rejects a principal that Vault would read as more than one.
+// A certificate is signed for one principal, and valid_principals is a list
+// separated by commas, so a comma would ask for several.
+func checkPrincipal(p string) error {
+	if strings.Contains(p, ",") {
+		return fmt.Errorf("%q: name one principal, without commas", p)
+	}
+	return nil
 }
 
 // oneOffVault settles a vault defined entirely by flags.
@@ -398,14 +480,15 @@ func (a *App) oneOffVault(f vaultFlags) (vaultSettings, error) {
 	return v, nil
 }
 
-// newTarget resolves the CA at mount path ca on v, with its key under keyDir.
+// newTarget resolves the CA at mount path ca on v, with its key under keyDir,
+// signing for principal.
 //
 // A mount path becomes both a URL path and a file name, so it is checked as
 // both: no empty, "." or ".." segment, which could step outside the mount or
 // the key directory, and no backslash, which is a separator on Windows. It is
 // never trimmed or rewritten, so a trailing "/" is an error rather than
 // quietly dropped.
-func newTarget(ca string, v vaultSettings, keyDir string) (target, error) {
+func newTarget(ca string, v vaultSettings, keyDir, principal string) (target, error) {
 	for seg := range strings.SplitSeq(ca, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return target{}, fmt.Errorf("--ca %q: want path segments separated by single slashes", ca)
@@ -415,9 +498,10 @@ func newTarget(ca string, v vaultSettings, keyDir string) (target, error) {
 		return target{}, fmt.Errorf("--ca %q: a backslash cannot be part of a key file name", ca)
 	}
 	return target{
-		ca:   ca,
-		role: strings.ReplaceAll(v.role, "{mount}", ca),
-		key:  filepath.Join(keyDir, v.keyPrefix+strings.ReplaceAll(ca, "/", "_")),
+		ca:        ca,
+		role:      v.roleFor(ca),
+		principal: principal,
+		key:       filepath.Join(keyDir, v.keyPrefix+strings.ReplaceAll(ca, "/", "_")),
 	}, nil
 }
 
