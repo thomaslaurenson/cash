@@ -182,6 +182,7 @@ type signFlags struct {
 	minValid    time.Duration
 	minValidSet bool
 	force       bool
+	replace     bool
 }
 
 func (f *signFlags) register(fl *pflag.FlagSet) {
@@ -198,6 +199,7 @@ func (f *signFlags) register(fl *pflag.FlagSet) {
 	fl.StringVar(&f.save, "save", "", "save this run's target as a favourite with this name")
 	fl.DurationVar(&f.minValid, "min-valid", 0, "skip signing when the current certificate has at least this long left")
 	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has min_valid left")
+	fl.BoolVar(&f.replace, "replace", false, "replace a valid certificate signed by a different CA without asking")
 	f.vault.register(fl)
 }
 

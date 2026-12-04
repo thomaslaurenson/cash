@@ -45,6 +45,9 @@ type signRun struct {
 	minValid time.Duration
 	force    bool
 
+	// replace replaces a valid certificate from another CA without asking.
+	replace bool
+
 	// save names the favourite to save the run's one target as, and reserved
 	// the names a favourite cannot take.
 	save     string
@@ -262,6 +265,9 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 			continue
 		}
 		err := a.discover(ctx, r, u, progress, &s.targets[i], several)
+		if err == nil {
+			err = a.confirmReplace(ctx, s, u, s.targets[i], caKeys[i])
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -374,6 +380,58 @@ func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why 
 		return "", "the certificate has less than min_valid left"
 	}
 	return "valid for another " + timeLeft(rest), ""
+}
+
+// confirmReplace asks before t's sign replaces a certificate that is still
+// valid and was signed by a CA other than caKey. Two vaults can have CAs at
+// the same mount path, and so share a key file, and a sign on one would then
+// silently replace the other's certificate.
+//
+// Without a terminal it fails unless --replace was given. The question is a
+// menu rather than a typed answer, so the terminal is in raw mode and Ctrl-C
+// leaves the tunnel up for revoking the token.
+func (a *App) confirmReplace(ctx context.Context, s *signRun, u *ui.UI, t target, caKey ssh.PublicKey) error {
+	valid, ok := fromOtherCA(t.key, caKey, time.Now())
+	if !ok || s.replace {
+		return nil
+	}
+	if !s.interactive {
+		return fmt.Errorf("the certificate there is from another CA and %s: pass --replace to replace it", valid)
+	}
+	items := []ui.Item{
+		{Label: "Keep it", Detail: valid},
+		{Label: "Replace it", Detail: "sign with " + t.ca + " on " + s.vaults[t.vault].label()},
+	}
+	idx, err := u.Select(ctx, t.label+" has a certificate from another CA", items, 0)
+	if err != nil {
+		return err
+	}
+	if idx == 0 {
+		return errors.New("kept the certificate from another CA")
+	}
+	return nil
+}
+
+// fromOtherCA reports whether the certificate beside key is still valid at
+// now and was signed by a CA other than caKey, and how long it is valid for.
+// No certificate, or one that cannot be read, has nothing to lose.
+func fromOtherCA(key string, caKey ssh.PublicKey, now time.Time) (string, bool) {
+	data, err := os.ReadFile(keys.CertificatePath(key))
+	if err != nil {
+		return "", false
+	}
+	cert, err := keys.ParseCertificate(data)
+	if err != nil || bytes.Equal(cert.SignatureKey.Marshal(), caKey.Marshal()) {
+		return "", false
+	}
+	if cert.ValidBefore == ssh.CertTimeInfinity {
+		return "valid until revoked", true
+	}
+	rest := time.Unix(int64(cert.ValidBefore), 0).Sub(now)
+	if rest <= 0 {
+		return "", false
+	}
+	return "valid for another " + timeLeft(rest), true
 }
 
 // recordCA notes key as the CA at mount on v, for known_cas.json.

@@ -556,3 +556,50 @@ func TestMinValidTakesTheLine(t *testing.T) {
 		t.Errorf("stdout = %q, want both key paths", got)
 	}
 }
+
+// TestReplace checks a sign that would replace a valid certificate from
+// another CA fails without a terminal, unless --replace is given. prod and dev
+// both have a CA at ssh_ca_management, so they share its key file.
+func TestReplace(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		replace     bool
+		wantReplace bool
+	}{
+		{name: "refused without --replace"},
+		{name: "--replace", replace: true, wantReplace: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, nil, favMgmt)
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin"); err != nil {
+				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+			}
+			args := []string{"--vault", "dev", "--ca", "ssh_ca_management", "--role", "signer", "-n", "admin",
+				"--password-stdin"}
+			if tc.replace {
+				args = append(args, "--replace")
+			}
+			_, stderr, err := runHome(t, r.home, devPassword+"\n", args...)
+			if tc.wantReplace && err != nil {
+				t.Fatalf("sign --replace error = %v; stderr:\n%s", err, stderr)
+			}
+			if !tc.wantReplace && !strings.Contains(stderr, "is from another CA and valid for another") {
+				t.Errorf("err = %v, stderr = %q; want the other CA's certificate reported", err, stderr)
+			}
+
+			cert := readCert(t, filepath.Join(r.home, ".ssh", "ssh_ca_management"))
+			want := r.prod.ca.PublicKey()
+			if tc.wantReplace {
+				want = r.dev.ca.PublicKey()
+			}
+			if ssh.FingerprintSHA256(cert.SignatureKey) != ssh.FingerprintSHA256(want) {
+				t.Errorf("certificate signed by %s, want %s", ssh.FingerprintSHA256(cert.SignatureKey),
+					ssh.FingerprintSHA256(want))
+			}
+		})
+	}
+}

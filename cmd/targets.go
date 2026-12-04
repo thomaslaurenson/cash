@@ -68,6 +68,7 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 		s.minValid = f.minValid
 	}
 	s.force = f.force
+	s.replace = f.replace
 	s.keyDir = expandHome(a.home, firstSet(f.keyDir, cfgKeyDir, filepath.Join(a.home, ".ssh")))
 	if s.known, err = knowncas.Load(knowncas.Path(a.home)); err != nil {
 		return nil, err
