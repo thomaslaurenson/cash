@@ -13,6 +13,7 @@ import (
 
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
+	"github.com/thomaslaurenson/cash/internal/knowncas"
 	"github.com/thomaslaurenson/cash/internal/signer"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
@@ -44,6 +45,11 @@ type signRun struct {
 	// home and flags settle a vault added once a menu has chosen it.
 	home  string
 	flags vaultFlags
+
+	// known records the CA of each vault and mount the run reaches, and
+	// knownChanged says whether it needs saving.
+	known        *knowncas.File
+	knownChanged bool
 }
 
 // target is one CA to sign with, resolved as far as it can be before
@@ -89,6 +95,7 @@ func (a *App) runSign(ctx context.Context, out, errw io.Writer, f signFlags, arg
 	}
 
 	outcomes := make([]outcome, len(s.targets))
+	defer a.saveKnown(s)
 	for vi, v := range s.vaults {
 		err := a.signOnVault(ctx, s, vi, u, errw, outcomes)
 		if cerr := ctx.Err(); cerr != nil {
@@ -181,6 +188,7 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 			continue
 		}
 		caKeys[i] = key
+		s.recordCA(v, t.ca, key)
 		pending++
 	}
 	if pending == 0 && menu < 0 {
@@ -212,6 +220,7 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 			fmt.Fprintf(errw, "[!] %s: %v\n", t.label, err)
 		} else {
 			caKeys[menu] = key
+			s.recordCA(v, ca, key)
 		}
 	}
 
@@ -279,6 +288,26 @@ func (a *App) caKey(ctx context.Context, r *route, mount string) (ssh.PublicKey,
 	}
 	a.logger.Debug("read CA key", slog.String("mount", mount), slog.String("fingerprint", ssh.FingerprintSHA256(key)))
 	return key, nil
+}
+
+// recordCA notes key as the CA at mount on v, for known_cas.json.
+func (s *signRun) recordCA(v vaultSettings, mount string, key ssh.PublicKey) {
+	if s.known.Record(v.label(), mount, ssh.FingerprintSHA256(key)) {
+		s.knownChanged = true
+	}
+}
+
+// saveKnown writes known_cas.json when the run recorded a CA it did not know.
+// A failure is a warning: the signs have already happened, and the next run
+// that reaches the vault records the CA again.
+func (a *App) saveKnown(s *signRun) {
+	if !s.knownChanged {
+		return
+	}
+	path := knowncas.Path(a.home)
+	if err := knowncas.Save(path, s.known); err != nil {
+		a.logger.Warn("could not record the CAs reached", slog.String("path", path), slog.Any("error", err))
+	}
 }
 
 // saveFavourite saves the run's one target, as it signed, under the name

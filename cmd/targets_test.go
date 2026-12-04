@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
+	"github.com/thomaslaurenson/cash/internal/knowncas"
 )
 
 const devPassword = "dev horse"
@@ -444,5 +447,40 @@ func TestCompleteConfigured(t *testing.T) {
 				t.Errorf("complete(%q) = %q, want %q", tc.args, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestKnownCAs checks each CA a run reaches is recorded by vault and mount, a
+// one-off vault by its address, and a CA that does not exist is not.
+func TestKnownCAs(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, nil, favMgmt, favDeploy)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "--all", "--password-stdin"); err != nil {
+		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+	}
+	addr, caCert := startVault(t, r.prod)
+	args := []string{"--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
+		"--role", "signer", "-n", "admin", "--ca", "team/infra", "--ca", "ssh_ca_nope", "--password-stdin"}
+	if _, _, err := runHome(t, r.home, fakePassword+"\n", args...); err == nil {
+		t.Fatal("sign with a missing CA error = nil, want exit code 1")
+	}
+
+	known, err := knowncas.Load(knowncas.Path(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodFP := ssh.FingerprintSHA256(r.prod.ca.PublicKey())
+	for _, c := range []struct{ vault, mount, want string }{
+		{"prod", "ssh_ca_management", prodFP},
+		{"dev", "ssh_ca_deploy", ssh.FingerprintSHA256(r.dev.ca.PublicKey())},
+		{addr, "team/infra", prodFP},
+	} {
+		if got, ok := known.Get(c.vault, c.mount); !ok || got != c.want {
+			t.Errorf("known CA %s/%s = %q, %t; want %q", c.vault, c.mount, got, ok, c.want)
+		}
+	}
+	if _, ok := known.Get(addr, "ssh_ca_nope"); ok {
+		t.Error("a CA that does not exist was recorded")
 	}
 }

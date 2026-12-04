@@ -18,6 +18,7 @@ import (
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
+	"github.com/thomaslaurenson/cash/internal/knowncas"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
 
@@ -60,6 +61,9 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 		cfgKeyDir = cfg.KeyDir
 	}
 	s.keyDir = expandHome(a.home, firstSet(f.keyDir, cfgKeyDir, filepath.Join(a.home, ".ssh")))
+	if s.known, err = knowncas.Load(knowncas.Path(a.home)); err != nil {
+		return nil, err
+	}
 
 	switch {
 	case f.vault.address != "":
