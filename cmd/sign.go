@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,6 +39,11 @@ type signRun struct {
 
 	passwordStdin bool
 	interactive   bool
+
+	// minValid is how long a certificate must have left to be skipped, zero
+	// to always sign, and force signs regardless.
+	minValid time.Duration
+	force    bool
 
 	// save names the favourite to save the run's one target as, and reserved
 	// the names a favourite cannot take.
@@ -162,6 +170,26 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 		secret = line
 	}
 
+	// A target still current is set aside before connecting, so a run where
+	// every one is needs no connection and no password.
+	progress := progressWriter(errw)
+	pending := func(i int) bool { return outcomes[i].err == nil && outcomes[i].key == "" }
+	left := 0
+	for _, i := range mine {
+		t := s.targets[i]
+		valid, why := s.current(t, v, time.Now())
+		if why != "" {
+			a.logger.Debug("signing", slog.String("target", t.label), slog.String("because", why))
+			left++
+			continue
+		}
+		outcomes[i].key = t.key
+		fmt.Fprintf(progress, "[*] %s is %s, not signing\n", t.ca, valid)
+	}
+	if left == 0 {
+		return nil
+	}
+
 	r, err := a.connect(ctx, v, s.interactive, errw)
 	if err != nil {
 		return err
@@ -171,9 +199,12 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 	// Each named CA's key is read before logging in, which needs no token, so
 	// that a CA that does not exist fails before a password is asked for.
 	caKeys := make(map[int]ssh.PublicKey, len(mine))
-	menu, pending := -1, 0
+	menu, named := -1, 0
 	for _, i := range mine {
 		t := s.targets[i]
+		if !pending(i) {
+			continue
+		}
 		if t.ca == "" {
 			menu = i
 			continue
@@ -189,9 +220,9 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 		}
 		caKeys[i] = key
 		s.recordCA(v, t.ca, key)
-		pending++
+		named++
 	}
-	if pending == 0 && menu < 0 {
+	if named == 0 && menu < 0 {
 		return nil
 	}
 
@@ -200,7 +231,6 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 	}
 	defer a.revoke(ctx, r, errw)
 
-	progress := progressWriter(errw)
 	if menu >= 0 {
 		ca, err := a.chooseCA(ctx, r, v, firstSet(s.role, v.role), u, progress)
 		if err != nil {
@@ -228,7 +258,7 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 	// rather than between the signs.
 	several := len(s.targets) > 1
 	for _, i := range mine {
-		if outcomes[i].err != nil {
+		if !pending(i) {
 			continue
 		}
 		err := a.discover(ctx, r, u, progress, &s.targets[i], several)
@@ -245,7 +275,7 @@ func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, err
 	}
 
 	for _, i := range mine {
-		if outcomes[i].err != nil {
+		if !pending(i) {
 			continue
 		}
 		t := s.targets[i]
@@ -288,6 +318,62 @@ func (a *App) caKey(ctx context.Context, r *route, mount string) (ssh.PublicKey,
 	}
 	a.logger.Debug("read CA key", slog.String("mount", mount), slog.String("fingerprint", ssh.FingerprintSHA256(key)))
 	return key, nil
+}
+
+// current reports whether the certificate already beside t's key can stand
+// without signing again, and how long it is valid for. When it cannot, why
+// says what stopped it.
+//
+// It can stand when min_valid is set, the run is not forced, and the
+// certificate is for the public key now on disk, was signed by the CA
+// known_cas.json records for t's vault and mount, carries the principal t asks
+// for, and has at least min_valid left. A CA not yet recorded never can, since
+// nothing then says which CA signed the certificate.
+func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why string) {
+	switch {
+	case s.minValid <= 0:
+		return "", "min_valid is not set"
+	case s.force:
+		return "", "--force"
+	case t.ca == "":
+		return "", "the CA is still to be chosen"
+	}
+	fp, ok := s.known.Get(v.label(), t.ca)
+	if !ok {
+		return "", "no CA recorded for this vault and mount"
+	}
+	pubData, err := os.ReadFile(keys.PublicPath(t.key))
+	if err != nil {
+		return "", "no public key"
+	}
+	pub, err := keys.ParsePublicKey(pubData)
+	if err != nil {
+		return "", "the public key is unreadable"
+	}
+	certData, err := os.ReadFile(keys.CertificatePath(t.key))
+	if err != nil {
+		return "", "no certificate"
+	}
+	cert, err := keys.ParseCertificate(certData)
+	switch {
+	case err != nil:
+		return "", "the certificate is unreadable"
+	case !bytes.Equal(cert.Key.Marshal(), pub.Marshal()):
+		return "", "the certificate is for another key"
+	case ssh.FingerprintSHA256(cert.SignatureKey) != fp:
+		return "", "the certificate is from another CA"
+	case t.principal != "" && !slices.Contains(cert.ValidPrincipals, t.principal):
+		return "", "the certificate is for other principals"
+	case cert.ValidAfter > uint64(now.Unix()):
+		return "", "the certificate is not valid yet"
+	case cert.ValidBefore == ssh.CertTimeInfinity:
+		return "valid until revoked", ""
+	}
+	rest := time.Unix(int64(cert.ValidBefore), 0).Sub(now)
+	if rest < s.minValid {
+		return "", "the certificate has less than min_valid left"
+	}
+	return "valid for another " + timeLeft(rest), ""
 }
 
 // recordCA notes key as the CA at mount on v, for known_cas.json.

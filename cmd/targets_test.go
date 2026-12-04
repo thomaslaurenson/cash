@@ -484,3 +484,75 @@ func TestKnownCAs(t *testing.T) {
 		t.Error("a CA that does not exist was recorded")
 	}
 }
+
+// TestMinValid checks a certificate with min_valid left is skipped without
+// connecting, and each thing that makes it sign again.
+func TestMinValid(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		args    []string
+		before  func(t *testing.T, home string)
+		wantNew bool
+	}{
+		{name: "current, skipped"},
+		{name: "--force", args: []string{"--force"}, wantNew: true},
+		{name: "--min-valid 0", args: []string{"--min-valid", "0"}, wantNew: true},
+		{name: "--min-valid above what is left", args: []string{"--min-valid", "2h"}, wantNew: true},
+		{name: "another principal", args: []string{"-n", "deploy"}, wantNew: true},
+		{name: "CA not recorded", wantNew: true, before: func(t *testing.T, home string) {
+			if err := os.Remove(knowncas.Path(home)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "CA recorded differs", wantNew: true, before: func(t *testing.T, home string) {
+			writeJSON(t, knowncas.Path(home), knowncas.File{Version: 1,
+				CAs: map[string]string{"prod/ssh_ca_management": "SHA256:another"}})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, map[string]any{"min_valid": "30m"}, favMgmt)
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+			}
+			if tc.before != nil {
+				tc.before(t, r.home)
+			}
+			before, _, _ := r.prod.seen()
+
+			args := append([]string{"mgmt", "--password-stdin"}, tc.args...)
+			stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", args...)
+			if err != nil {
+				t.Fatalf("second sign error = %v; stderr:\n%s", err, stderr)
+			}
+			if want := filepath.Join(r.home, ".ssh", "ssh_ca_management"); strings.TrimSpace(stdout) != want {
+				t.Errorf("stdout = %q, want the key path whether signed or not", stdout)
+			}
+			after, _, _ := r.prod.seen()
+			if signedAgain := len(after) > len(before); signedAgain != tc.wantNew {
+				t.Errorf("connected again = %t, want %t; requests %q", signedAgain, tc.wantNew, after[len(before):])
+			}
+		})
+	}
+}
+
+// TestMinValidTakesTheLine checks a vault that needs no login still takes its
+// line of stdin, so the next vault reads its own password.
+func TestMinValidTakesTheLine(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, map[string]any{"min_valid": "30m"}, favMgmt, favDeploy)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+		t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+	}
+	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "--all", "--password-stdin")
+	if err != nil {
+		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+	}
+	if got := strings.Fields(stdout); len(got) != 2 {
+		t.Errorf("stdout = %q, want both key paths", got)
+	}
+}

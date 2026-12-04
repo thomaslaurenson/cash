@@ -47,6 +47,9 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 	if s.ttl < 0 {
 		return nil, fmt.Errorf("--ttl %s: want a positive duration", s.ttl)
 	}
+	if f.minValid < 0 {
+		return nil, fmt.Errorf("--min-valid %s: want a positive duration, or 0 to always sign", f.minValid)
+	}
 
 	// The config's key_dir applies to a one-off vault too, so it is read even
 	// then, and only a missing file is no config at all.
@@ -59,7 +62,12 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 	cfgKeyDir := ""
 	if cfg != nil {
 		cfgKeyDir = cfg.KeyDir
+		s.minValid = cfg.MinValidDuration()
 	}
+	if f.minValidSet {
+		s.minValid = f.minValid
+	}
+	s.force = f.force
 	s.keyDir = expandHome(a.home, firstSet(f.keyDir, cfgKeyDir, filepath.Join(a.home, ".ssh")))
 	if s.known, err = knowncas.Load(knowncas.Path(a.home)); err != nil {
 		return nil, err
