@@ -18,7 +18,7 @@ Why not use the Vault CLI? It can sign a key with `vault write <mount>/sign/<rol
 
 **cash is designed to do exactly what its arguments and config say.** It does not guess a value. It does not try one route to Vault and fall back to another. At a terminal it asks for anything it was not given. Without a terminal, a missing value is an error that names the flag to pass, so a script fails at once instead of hanging.
 
-cash is in development, and no release has been published yet. Signing with a vault given entirely by flags works today, directly or through a jump host, and is tested on Linux against Vault 2.2.2. At a terminal, cash asks for a CA, role or principal it was not given, from menus of what Vault offers. The config file, favourites, and the menus of favourites and vaults are designed but not built yet. Nor are the `init`, `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
+cash is in development, and no release has been published yet. Signing works today with a config file and favourites, or with a vault given entirely by flags, directly or through a jump host. It is tested on Linux against Vault 2.2.2. At a terminal, cash asks for a favourite, vault, CA, role or principal it was not given, from menus. Skipping a certificate that is still current (`min_valid`), `--force`, `--replace`, `--key`, `--new-key` and `--json` are designed but not built yet. Nor are the `init`, `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
 
 ## Installation
 

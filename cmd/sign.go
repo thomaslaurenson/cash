@@ -1,0 +1,334 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/thomaslaurenson/cash/internal/favourites"
+	"github.com/thomaslaurenson/cash/internal/keys"
+	"github.com/thomaslaurenson/cash/internal/signer"
+	"github.com/thomaslaurenson/cash/internal/ui"
+)
+
+// signRun is what one sign does, settled from its flags, the config and the
+// favourites before anything connects.
+type signRun struct {
+	// vaults are the vaults the targets are on, in the order they first
+	// appear, which is the order they connect and read --password-stdin in.
+	vaults  []vaultSettings
+	targets []target
+
+	keyDir string
+
+	// role, principal and ttl are what the flags gave for every target.
+	// role may hold {mount}.
+	role      string
+	principal string
+	ttl       time.Duration
+
+	passwordStdin bool
+	interactive   bool
+
+	// save names the favourite to save the run's one target as, and reserved
+	// the names a favourite cannot take.
+	save     string
+	reserved []string
+
+	// home and flags settle a vault added once a menu has chosen it.
+	home  string
+	flags vaultFlags
+}
+
+// target is one CA to sign with, resolved as far as it can be before
+// connecting. An empty ca is chosen from the CA menu after logging in, and an
+// empty role or principal from theirs.
+type target struct {
+	// label names the target in messages: the favourite's name, or the CA's
+	// mount path.
+	label string
+
+	// vault is the target's index in signRun.vaults.
+	vault int
+
+	ca        string
+	role      string
+	principal string
+	ttl       time.Duration
+	key       string
+}
+
+// outcome is how signing one target went: the key path, or why it failed.
+type outcome struct {
+	key string
+	err error
+}
+
+// runSign is the bare invocation, which signs each target, a vault at a time.
+//
+// It prints the key path of every target that signed on out, in target order,
+// so that ssh -i "$(cash ...)" works. A target that fails does not stop the
+// others, and nor does a vault that fails when there are several: each failure
+// is a [!] line, and the run exits 1.
+func (a *App) runSign(ctx context.Context, out, errw io.Writer, f signFlags, args, reserved []string) error {
+	interactive := ui.IsTerminal(a.in)
+	// Colour is only ever drawn in interactive mode, where a person reads the
+	// menus at a terminal.
+	colour := interactive && isTerminal(errw) && !a.noColour
+	u := ui.New(a.in, errw, interactive, terminalSize(errw), ui.NewPalette(colour))
+
+	s, err := a.settle(ctx, f, args, reserved, u, progressWriter(errw))
+	if err != nil {
+		return err
+	}
+
+	outcomes := make([]outcome, len(s.targets))
+	for vi, v := range s.vaults {
+		err := a.signOnVault(ctx, s, vi, u, errw, outcomes)
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err == nil {
+			continue
+		}
+		// With one vault its failure is the run's, reported once by the entry
+		// point. With several, the others still sign.
+		if errors.Is(err, ErrCancelled) || len(s.vaults) == 1 {
+			return err
+		}
+		fmt.Fprintf(errw, "[!] %s: %v\n", v.label(), err)
+		for i, t := range s.targets {
+			if t.vault == vi && outcomes[i].key == "" && outcomes[i].err == nil {
+				outcomes[i].err = err
+			}
+		}
+	}
+
+	var saveErr error
+	if s.save != "" && outcomes[0].err == nil {
+		saveErr = a.saveFavourite(s, errw)
+	}
+	failed := false
+	for _, o := range outcomes {
+		if o.err != nil {
+			failed = true
+			continue
+		}
+		fmt.Fprintln(out, o.key)
+	}
+	if saveErr != nil {
+		return saveErr
+	}
+	if failed {
+		return &ExitCodeError{Code: 1}
+	}
+	return nil
+}
+
+// signOnVault connects to vault vi, logs in once, asks for whatever its
+// targets still need and signs each one, recording how each went in outcomes.
+// An error is a failure of the vault itself, such as no route to it or a
+// refused login, or the person backing out, and applies to all its targets.
+func (a *App) signOnVault(ctx context.Context, s *signRun, vi int, u *ui.UI, errw io.Writer, outcomes []outcome) error {
+	v := s.vaults[vi]
+	var mine []int
+	for i, t := range s.targets {
+		if t.vault == vi {
+			mine = append(mine, i)
+		}
+	}
+
+	// Each vault takes the next line, read before anything can fail, so the
+	// lines stay matched to the vaults whatever happens to an earlier one.
+	var secret string
+	if s.passwordStdin {
+		line, err := u.ReadLine()
+		if err != nil {
+			return err
+		}
+		secret = line
+	}
+
+	r, err := a.connect(ctx, v, s.interactive, errw)
+	if err != nil {
+		return err
+	}
+	defer r.client.Close()
+
+	// Each named CA's key is read before logging in, which needs no token, so
+	// that a CA that does not exist fails before a password is asked for.
+	caKeys := make(map[int]ssh.PublicKey, len(mine))
+	menu, pending := -1, 0
+	for _, i := range mine {
+		t := s.targets[i]
+		if t.ca == "" {
+			menu = i
+			continue
+		}
+		key, err := a.caKey(ctx, r, t.ca)
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err != nil {
+			outcomes[i].err = err
+			fmt.Fprintf(errw, "[!] %s: %v\n", t.label, err)
+			continue
+		}
+		caKeys[i] = key
+		pending++
+	}
+	if pending == 0 && menu < 0 {
+		return nil
+	}
+
+	if err := a.login(ctx, r, v, secret, s.passwordStdin, u); err != nil {
+		return err
+	}
+	defer a.revoke(ctx, r, errw)
+
+	progress := progressWriter(errw)
+	if menu >= 0 {
+		ca, err := a.chooseCA(ctx, r, v, firstSet(s.role, v.role), u, progress)
+		if err != nil {
+			return err
+		}
+		t, err := s.caTarget(ca, vi)
+		if err != nil {
+			return fmt.Errorf("CA %w", err)
+		}
+		s.targets[menu] = t
+		key, err := a.caKey(ctx, r, ca)
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err != nil {
+			outcomes[menu].err = err
+			fmt.Fprintf(errw, "[!] %s: %v\n", t.label, err)
+		} else {
+			caKeys[menu] = key
+		}
+	}
+
+	// Every question is asked before anything is signed, so they come together
+	// rather than between the signs.
+	several := len(s.targets) > 1
+	for _, i := range mine {
+		if outcomes[i].err != nil {
+			continue
+		}
+		err := a.discover(ctx, r, u, progress, &s.targets[i], several)
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if errors.Is(err, ErrCancelled) {
+			return err
+		}
+		if err != nil {
+			outcomes[i].err = err
+			fmt.Fprintf(errw, "[!] %s: %v\n", s.targets[i].label, err)
+		}
+	}
+
+	for _, i := range mine {
+		if outcomes[i].err != nil {
+			continue
+		}
+		t := s.targets[i]
+		rctx, cancel := r.requestContext(ctx)
+		res, err := signer.Sign(rctx, r.client, signer.Request{
+			Key:       t.key,
+			Mount:     t.ca,
+			Role:      t.role,
+			CAKey:     caKeys[i],
+			Principal: t.principal,
+			TTL:       t.ttl,
+		})
+		cancel()
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err != nil {
+			outcomes[i].err = err
+			fmt.Fprintf(errw, "[!] %s: %v\n", t.label, err)
+			continue
+		}
+		outcomes[i].key = res.Key
+		fmt.Fprintf(errw, "[+] Signed %s for %s, %s\n",
+			t.ca, strings.Join(res.Cert.ValidPrincipals, ", "), validity(res.Cert))
+	}
+	return nil
+}
+
+// caKey reads the public key of the CA at mount.
+func (a *App) caKey(ctx context.Context, r *route, mount string) (ssh.PublicKey, error) {
+	rctx, cancel := r.requestContext(ctx)
+	defer cancel()
+	line, err := r.client.PublicKey(rctx, mount)
+	if err != nil {
+		return nil, err
+	}
+	key, err := keys.ParsePublicKey([]byte(line))
+	if err != nil {
+		return nil, fmt.Errorf("read the key of CA %q: %w", mount, err)
+	}
+	a.logger.Debug("read CA key", slog.String("mount", mount), slog.String("fingerprint", ssh.FingerprintSHA256(key)))
+	return key, nil
+}
+
+// saveFavourite saves the run's one target, as it signed, under the name
+// --save gave. The file is read again rather than reusing the copy read before
+// signing, so a favourite saved by another run in the meantime is kept.
+func (a *App) saveFavourite(s *signRun, errw io.Writer) error {
+	t := s.targets[0]
+	fav := favourites.Favourite{
+		Name:      s.save,
+		Vault:     s.vaults[t.vault].name,
+		CA:        t.ca,
+		Role:      t.role,
+		Principal: t.principal,
+	}
+	if t.ttl > 0 {
+		fav.TTL = shortDuration(t.ttl)
+	}
+	path := favourites.Path(a.home)
+	file, err := favourites.Load(path)
+	if err != nil {
+		return err
+	}
+	if err := file.Add(fav, s.reserved); err != nil {
+		return fmt.Errorf("save favourite %w", err)
+	}
+	if err := favourites.Save(path, file); err != nil {
+		return fmt.Errorf("save favourite %q: %w", s.save, err)
+	}
+	fmt.Fprintf(errw, "[+] Saved favourite %s\n", s.save)
+	return nil
+}
+
+// validity says until when cert is valid, in local time.
+func validity(cert *ssh.Certificate) string {
+	if cert.ValidBefore == ssh.CertTimeInfinity {
+		return "valid until revoked"
+	}
+	until := time.Unix(int64(cert.ValidBefore), 0)
+	return "valid until " + until.Format("2006-01-02 15:04")
+}
+
+// shortDuration writes d as a Go duration without the zero units
+// time.Duration.String adds, so 8h is "8h" rather than "8h0m0s".
+func shortDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}

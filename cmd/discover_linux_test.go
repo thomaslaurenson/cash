@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/thomaslaurenson/cash/internal/favourites"
 )
 
 // newPTY opens a pseudo terminal, 80 columns by 24 rows, and returns both
@@ -433,6 +435,104 @@ func TestDiscoverFails(t *testing.T) {
 			}
 			if _, revoked, _ := f.seen(); !slices.Equal(revoked, []string{fakeToken}) {
 				t.Errorf("revoked = %q, want the login token", revoked)
+			}
+		})
+	}
+}
+
+// TestPickAtATerminal walks the menus a sign opens before logging in, when no
+// target is named or the vault is left to choose.
+func TestPickAtATerminal(t *testing.T) {
+	t.Parallel()
+	password := step{"Password for jdoe: ", fakePassword + "\r"}
+	tests := []struct {
+		name   string
+		favs   []favourites.Favourite
+		one    bool
+		signed bool
+		args   []string
+		steps  []step
+
+		wantKeys  []string
+		wantShown []string
+	}{
+		{
+			name:      "favourite from the menu",
+			favs:      []favourites.Favourite{favMgmt, favDeploy},
+			steps:     []step{{"Select a favourite", "mgmt\r"}, password},
+			wantKeys:  []string{"ssh_ca_management"},
+			wantShown: []string{"prod ssh_ca_management, no certificate", "[?] Select a favourite: mgmt"},
+		},
+		{
+			// The certificate signed before the run is in the menu's detail.
+			name: "favourite menu shows the time left", signed: true,
+			favs:      []favourites.Favourite{favMgmt},
+			steps:     []step{{"Select a favourite", "\r"}, password},
+			wantKeys:  []string{"ssh_ca_management"},
+			wantShown: []string{"prod ssh_ca_management, 59m left"},
+		},
+		{
+			name: "something else, then a vault and a CA",
+			favs: []favourites.Favourite{favMgmt},
+			args: []string{"-n", "admin"},
+			steps: []step{{"Select a favourite", "some\r"}, {"Select a vault", "prod\r"}, password,
+				{"Select a CA", "team\r"}},
+			wantKeys:  []string{"team_infra"},
+			wantShown: []string{"[?] Select a favourite: Something else", "[?] Select a vault: prod", "[?] Select a CA: team/infra"},
+		},
+		{
+			name:      "no favourites goes straight to the vaults",
+			args:      []string{"-n", "admin"},
+			steps:     []step{{"Select a vault", "prod\r"}, password, {"Select a CA", "deploy\r"}},
+			wantKeys:  []string{"ssh_ca_deploy"},
+			wantShown: []string{"[?] Select a vault: prod"},
+		},
+		{
+			name:      "the only vault for --ca",
+			one:       true,
+			args:      []string{"--ca", "ssh_ca_management", "-n", "admin"},
+			steps:     []step{password},
+			wantKeys:  []string{"ssh_ca_management"},
+			wantShown: []string{"[*] Only one vault: prod"},
+		},
+		{
+			name:     "a vault without a CA opens the CA menu",
+			args:     []string{"--vault", "prod", "-n", "admin"},
+			steps:    []step{password, {"Select a CA", "manage\r"}},
+			wantKeys: []string{"ssh_ca_management"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			if tc.one {
+				delete(r.vaults, "dev")
+			}
+			r.write(t, nil, tc.favs...)
+			keyDir := filepath.Join(r.home, ".ssh")
+			if tc.signed {
+				_, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin")
+				if err != nil {
+					t.Fatalf("sign before the run: %v; stderr:\n%s", err, stderr)
+				}
+			}
+
+			stdout, shown, err := runTerminal(t, r.home, tc.steps, tc.args...)
+			if err != nil {
+				t.Fatalf("sign error = %v; the terminal shows:\n%s", err, shown)
+			}
+			var want []string
+			for _, k := range tc.wantKeys {
+				want = append(want, filepath.Join(keyDir, k))
+			}
+			if got := strings.Fields(stdout); !slices.Equal(got, want) {
+				t.Errorf("stdout = %q, want %q", got, want)
+			}
+			for _, s := range tc.wantShown {
+				if !strings.Contains(shown, s) {
+					t.Errorf("the terminal shows:\n%s\nwant %q", shown, s)
+				}
 			}
 		})
 	}
