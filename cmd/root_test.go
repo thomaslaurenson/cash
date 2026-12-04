@@ -113,6 +113,9 @@ type fakeVault struct {
 	// healthStatus is what the health check answers; zero means 200.
 	healthStatus int
 
+	// password is the user's password; empty means fakePassword.
+	password string
+
 	// listRoles and readRoles grant the list and read capabilities on every
 	// mount's roles, which users often do not have.
 	listRoles bool
@@ -184,7 +187,7 @@ func (f *fakeVault) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Password string `json:"password"`
 		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Password != fakePassword {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Password != firstSet(f.password, fakePassword) {
 			vaultError(w, http.StatusBadRequest, "invalid username or password")
 			return
 		}

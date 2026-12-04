@@ -16,29 +16,30 @@ import (
 // the role allows but the menu cannot list, such as one a template expands to.
 const anotherPrincipal = "Another principal"
 
-// chooseCA asks which SSH CA on the vault to sign with, and resolves it as a
-// target.
+// chooseCA asks which SSH CA on vault v to sign with, and returns its mount
+// path. role is the role the run signs with, where {mount} stands for the
+// mount path, and empty when it is not known.
 //
 // When the role is known, a CA the token cannot sign with is left out, using
 // one capability check for them all. Without a role there is no sign path to
 // check, so every SSH CA the token can see is offered.
-func (a *App) chooseCA(ctx context.Context, r *route, s signSettings, u *ui.UI, progress io.Writer) (target, error) {
+func (a *App) chooseCA(ctx context.Context, r *route, v vaultSettings, role string, u *ui.UI, progress io.Writer) (string, error) {
 	rctx, cancel := r.requestContext(ctx)
 	mounts, err := r.client.SSHMounts(rctx)
 	cancel()
 	if err != nil {
-		return target{}, fmt.Errorf("list the SSH CAs: %w; pass --ca", err)
+		return "", fmt.Errorf("list the SSH CAs: %w; pass --ca", err)
 	}
-	if s.vault.role != "" {
-		if mounts, err = a.signable(ctx, r, s.vault, mounts); err != nil {
-			return target{}, err
+	if role != "" {
+		if mounts, err = a.signable(ctx, r, role, mounts); err != nil {
+			return "", err
 		}
 	}
 	if len(mounts) == 0 {
-		if s.vault.role != "" {
-			return target{}, fmt.Errorf("no SSH CA on %s lets this token sign with role %q", r.client.Server(), s.vault.role)
+		if role != "" {
+			return "", fmt.Errorf("no SSH CA on %s lets this token sign with role %q", v.label(), role)
 		}
-		return target{}, fmt.Errorf("no SSH CA on %s that this token can use", r.client.Server())
+		return "", fmt.Errorf("no SSH CA on %s that this token can use", v.label())
 	}
 
 	items := make([]ui.Item, len(mounts))
@@ -47,20 +48,20 @@ func (a *App) chooseCA(ctx context.Context, r *route, s signSettings, u *ui.UI, 
 	}
 	idx, err := choose(ctx, u, progress, "CA", items, 0)
 	if err != nil {
-		return target{}, err
+		return "", err
 	}
-	return newTarget(mounts[idx].Path, s.vault, s.keyDir, s.principal)
+	return mounts[idx].Path, nil
 }
 
-// signable keeps the mounts whose sign path, under v's role, the token may
-// use, along with any Vault gives no answer for, since cash cannot tell.
+// signable keeps the mounts whose sign path, under role, the token may use,
+// along with any Vault gives no answer for, since cash cannot tell.
 //
 // A check Vault refuses leaves every mount in, for the same reason: the sign
 // itself will say whether it is allowed.
-func (a *App) signable(ctx context.Context, r *route, v vaultSettings, mounts []vault.Mount) ([]vault.Mount, error) {
+func (a *App) signable(ctx context.Context, r *route, role string, mounts []vault.Mount) ([]vault.Mount, error) {
 	checks := make([]vault.SignCheck, len(mounts))
 	for i, m := range mounts {
-		checks[i] = vault.SignCheck{Mount: m.Path, Role: v.roleFor(m.Path)}
+		checks[i] = vault.SignCheck{Mount: m.Path, Role: roleFor(role, m.Path)}
 	}
 	rctx, cancel := r.requestContext(ctx)
 	can, err := r.client.CanSign(rctx, checks)
@@ -91,7 +92,7 @@ func (a *App) signable(ctx context.Context, r *route, v vaultSettings, mounts []
 // already required the flags that make it unnecessary.
 //
 // several says whether the run has more than one target, so each question
-// names the CA it is about.
+// names the target it is about.
 func (a *App) discover(ctx context.Context, r *route, u *ui.UI, progress io.Writer, t *target, several bool) error {
 	if t.role == "" {
 		role, err := a.chooseRole(ctx, r, u, progress, *t, several)
@@ -195,7 +196,7 @@ func (a *App) choosePrincipal(ctx context.Context, r *route, u *ui.UI, progress 
 func askPrincipal(ctx context.Context, u *ui.UI, t target, several bool) (string, error) {
 	prompt := "Principal: "
 	if several {
-		prompt = "Principal for " + t.ca + ": "
+		prompt = "Principal for " + t.label + ": "
 	}
 	line, err := u.Line(ctx, prompt)
 	if err != nil {
@@ -222,11 +223,11 @@ func choose(ctx context.Context, u *ui.UI, progress io.Writer, what string, item
 	return u.Select(ctx, "Select a "+what, items, initial)
 }
 
-// about names what is being chosen, adding the CA it is for when the run has
-// more than one, so each question says which target it belongs to.
+// about names what is being chosen, adding the target it is for when the run
+// has more than one, so each question says which target it belongs to.
 func about(what string, t target, several bool) string {
 	if several {
-		return what + " for " + t.ca
+		return what + " for " + t.label
 	}
 	return what
 }

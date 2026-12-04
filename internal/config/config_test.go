@@ -1,0 +1,150 @@
+package config
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const example = `{
+  "version": 1,
+  "key_dir": "~/.ssh",
+  "vaults": {
+    "prod": {
+      "address": "https://vault.example.org",
+      "method": "ldap",
+      "username": "jdoe",
+      "role": "{mount}_role",
+      "jump": "jdoe@bastion.example.org"
+    },
+    "prod-onsite": {
+      "address": "https://vault.example.org",
+      "method": "ldap",
+      "username": "jdoe",
+      "role": "{mount}_role"
+    },
+    "prod-local": {
+      "address": "http://127.0.0.1:8200",
+      "method": "token"
+    }
+  }
+}`
+
+func TestParse(t *testing.T) {
+	t.Parallel()
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	if want := []string{"prod", "prod-local", "prod-onsite"}; !slices.Equal(c.Names(), want) {
+		t.Errorf("Names() = %q, want %q", c.Names(), want)
+	}
+	want := Vault{Address: "https://vault.example.org", Method: "ldap", Username: "jdoe",
+		Role: "{mount}_role", Jump: "jdoe@bastion.example.org"}
+	if got := c.Vaults["prod"]; got != want {
+		t.Errorf("vault prod = %+v, want %+v", got, want)
+	}
+	if c.KeyDir != "~/.ssh" {
+		t.Errorf("KeyDir = %q, want ~/.ssh", c.KeyDir)
+	}
+}
+
+func TestParseRejects(t *testing.T) {
+	t.Parallel()
+	vault := func(fields string) string {
+		return `{"version": 1, "vaults": {"prod": {` + fields + `}}}`
+	}
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{name: "not JSON", data: `{"version": 1,`, want: "unexpected EOF"},
+		{name: "two values", data: vault(`"address": "https://v", "method": "ldap"`) + `{}`, want: "more than one"},
+		{name: "unknown top-level key", data: `{"version": 1, "keydir": "~/k", "vaults": {}}`, want: `unknown key "keydir"`},
+		{name: "unknown vault key", data: vault(`"address": "https://v", "method": "ldap", "rol": "x"`),
+			want: `unknown key "rol"`},
+		{name: "no version", data: `{"vaults": {}}`, want: "version 0: want 1"},
+		{name: "later version", data: `{"version": 2, "vaults": {}}`, want: "version 2: want 1"},
+		{name: "no vaults", data: `{"version": 1}`, want: "no vaults"},
+		{name: "no address", data: vault(`"method": "ldap"`), want: `vault "prod": address is required`},
+		{name: "address not a URL", data: vault(`"address": "vault.example.org", "method": "ldap"`),
+			want: `address "vault.example.org": want an http or https URL`},
+		{name: "no method", data: vault(`"address": "https://v"`), want: "method is required"},
+		{name: "unknown method", data: vault(`"address": "https://v", "method": "oidc"`), want: `method "oidc"`},
+		{name: "jump key without a jump host", data: vault(`"address": "https://v", "method": "ldap", "jump_key": "~/k"`),
+			want: "jump_key needs jump"},
+		{name: "vault name with a slash", data: `{"version": 1, "vaults": {"a/b": {"address": "https://v",
+			"method": "ldap"}}}`, want: `vault "a/b"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse([]byte(tc.data))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Parse() error = %v, want it to say %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckNames checks that a vault given by flags is told about in flags,
+// and one in the file in its keys.
+func TestCheckNames(t *testing.T) {
+	t.Parallel()
+	v := Vault{Address: "https://v", Method: "ldap", JumpKey: "~/k"}
+	if err := v.Check(Flag); err == nil || err.Error() != "--jump-key needs --jump" {
+		t.Errorf("Check(Flag) = %v, want --jump-key needs --jump", err)
+	}
+	if err := v.Check(Key); err == nil || err.Error() != "jump_key needs jump" {
+		t.Errorf("Check(Key) = %v, want jump_key needs jump", err)
+	}
+}
+
+func TestCheckName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		ok   bool
+	}{
+		{name: "prod", ok: true},
+		{name: "prod-onsite_2", ok: true},
+		{name: ""},
+		{name: "-prod"},
+		{name: "a b"},
+		{name: "a/b"},
+		{name: `a\b`},
+		{name: "caf\u00e9"},
+		{name: "tab\there"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if err := CheckName(tc.name); (err == nil) != tc.ok {
+				t.Errorf("CheckName(%q) = %v, want ok %t", tc.name, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestLoad(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if _, err := Load(Path(home)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Load() with no file error = %v, want fs.ErrNotExist", err)
+	}
+	if err := os.MkdirAll(Dir(home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Path(home), []byte(`{"version": 3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(Path(home))
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(".cash", "config.json")) {
+		t.Errorf("Load() error = %v, want it to name the file", err)
+	}
+}

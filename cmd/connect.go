@@ -11,16 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/tunnel"
 	"github.com/thomaslaurenson/cash/internal/ui"
 	"github.com/thomaslaurenson/cash/internal/vault"
-)
-
-// Auth methods, as --method names them.
-const (
-	methodLDAP     = "ldap"
-	methodUserpass = "userpass"
-	methodToken    = "token"
 )
 
 const (
@@ -36,8 +30,12 @@ const (
 	revokeTimeout = 10 * time.Second
 )
 
-// vaultSettings is one vault, settled from flags.
+// vaultSettings is one vault, settled from the config and flags.
 type vaultSettings struct {
+	// name is the vault's name in the config, and empty for a one-off vault
+	// defined by flags.
+	name string
+
 	address       string
 	caCertPath    string
 	tlsServerName string
@@ -57,10 +55,16 @@ type vaultSettings struct {
 	jumpKey string
 }
 
-// roleFor returns the role to sign with on mount: the role setting with
-// {mount} standing for the mount path, or empty when there is none.
-func (v vaultSettings) roleFor(mount string) string {
-	return strings.ReplaceAll(v.role, "{mount}", mount)
+// label names the vault in messages: its name in the config, or the address
+// of a one-off vault.
+func (v vaultSettings) label() string {
+	return firstSet(v.name, v.address)
+}
+
+// roleFor returns role with {mount} standing for mount, or empty when role
+// is.
+func roleFor(role, mount string) string {
+	return strings.ReplaceAll(role, "{mount}", mount)
 }
 
 // route is a client for Vault and the way it reaches it.
@@ -184,29 +188,29 @@ func (r *route) requestContext(ctx context.Context) (context.Context, context.Ca
 	return context.WithTimeout(ctx, unattendedTimeout)
 }
 
-// login asks for whatever the auth method needs and logs in. A token the user
-// supplied is used as it is, and is never revoked.
-func (a *App) login(ctx context.Context, r *route, v vaultSettings, passwordStdin bool, u *ui.UI) error {
+// login asks for whatever the auth method needs and logs in. With piped set,
+// secret is the password or token already read from stdin for
+// --password-stdin; otherwise it is asked for. A token the user supplied is
+// used as it is, and is never revoked.
+func (a *App) login(ctx context.Context, r *route, v vaultSettings, secret string, piped bool, u *ui.UI) error {
 	username := v.username
-	if v.method != methodToken && username == "" {
+	if v.method != config.MethodToken && username == "" {
 		var err error
 		if username, err = askUsername(ctx, u); err != nil {
 			return err
 		}
 	}
 
-	var secret string
-	var err error
-	switch {
-	case passwordStdin:
-		secret, err = u.ReadLine()
-	case v.method == methodToken:
-		secret, err = u.Password(ctx, "Token: ")
-	default:
-		secret, err = u.Password(ctx, fmt.Sprintf("Password for %s: ", username))
-	}
-	if err != nil {
-		return err
+	if !piped {
+		var err error
+		if v.method == config.MethodToken {
+			secret, err = u.Password(ctx, "Token: ")
+		} else {
+			secret, err = u.Password(ctx, fmt.Sprintf("Password for %s: ", username))
+		}
+		if err != nil {
+			return err
+		}
 	}
 	// An empty password can mean an anonymous bind to some LDAP servers, so it
 	// is never sent.
@@ -214,7 +218,7 @@ func (a *App) login(ctx context.Context, r *route, v vaultSettings, passwordStdi
 		return errors.New("no password or token given")
 	}
 
-	if v.method == methodToken {
+	if v.method == config.MethodToken {
 		r.client.UseToken(secret)
 		a.logger.Debug("using the supplied token, which is never revoked")
 		return nil
