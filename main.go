@@ -27,7 +27,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	root := cmd.NewRootCmd(home, os.Stdin, os.Stdout, os.Stderr)
+	// NO_COLOR is read although no setting comes from the environment, because
+	// it changes only how the menus look, never what cash does. Set to anything
+	// but the empty string, it keeps them plain, as no-color.org defines it.
+	noColour := os.Getenv("NO_COLOR") != ""
+
+	root := cmd.NewRootCmd(home, noColour, os.Stdin, os.Stdout, os.Stderr)
 	if err := root.ExecuteContext(ctx); err != nil {
 		// Asked of the context rather than the error, because a cancelled
 		// operation reports its own symptom instead of the cancellation: a

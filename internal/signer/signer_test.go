@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 
@@ -65,7 +64,7 @@ func (f *fakeCA) Sign(_ context.Context, mount, role string, r vault.SignRequest
 	cert := &ssh.Certificate{
 		Key:             pub,
 		CertType:        certType,
-		ValidPrincipals: r.Principals,
+		ValidPrincipals: []string{r.Principal},
 		ValidBefore:     uint64(time.Now().Add(r.TTL).Unix()),
 	}
 	s := f.signer
@@ -80,12 +79,12 @@ func (f *fakeCA) Sign(_ context.Context, mount, role string, r vault.SignRequest
 
 func request(key string, ca *fakeCA) Request {
 	return Request{
-		Key:        key,
-		Mount:      "ssh_ca_management",
-		Role:       "ssh_ca_management_role",
-		CAKey:      ca.signer.PublicKey(),
-		Principals: []string{"admin"},
-		TTL:        time.Hour,
+		Key:       key,
+		Mount:     "ssh_ca_management",
+		Role:      "ssh_ca_management_role",
+		CAKey:     ca.signer.PublicKey(),
+		Principal: "admin",
+		TTL:       time.Hour,
 	}
 }
 
@@ -104,7 +103,7 @@ func TestSignNewKey(t *testing.T) {
 		t.Errorf("Sign() = %+v, want a new key at %s", res, key)
 	}
 	if ca.mount != "ssh_ca_management" || ca.role != "ssh_ca_management_role" ||
-		!slices.Equal(ca.req.Principals, []string{"admin"}) || ca.req.TTL != time.Hour {
+		ca.req.Principal != "admin" || ca.req.TTL != time.Hour {
 		t.Errorf("CA asked for %s/%s %+v, want the request passed on", ca.mount, ca.role, ca.req)
 	}
 

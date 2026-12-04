@@ -47,7 +47,7 @@ func TestReadLine(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			u := New(pipeWith(t, tc.input, false), &bytes.Buffer{}, false)
+			u := New(pipeWith(t, tc.input, false), &bytes.Buffer{}, false, Size{}, Palette{})
 			got, err := u.ReadLine()
 			if (err != nil) != tc.wantErr || got != tc.want {
 				t.Errorf("ReadLine() = %q, %v; want %q, wantErr %v", got, err, tc.want, tc.wantErr)
@@ -59,22 +59,22 @@ func TestReadLine(t *testing.T) {
 // TestNotInteractive checks that nothing prompts without a person to answer.
 func TestNotInteractive(t *testing.T) {
 	t.Parallel()
-	u := New(pipeWith(t, "answer\n", false), &bytes.Buffer{}, false)
+	u := New(pipeWith(t, "answer\n", false), &bytes.Buffer{}, false, Size{}, Palette{})
 	if _, err := u.Line(t.Context(), "Name: "); !errors.Is(err, ErrNotTerminal) {
 		t.Errorf("Line() error = %v, want ErrNotTerminal", err)
 	}
 	if _, err := u.Password(t.Context(), "Password: "); !errors.Is(err, ErrNotTerminal) {
 		t.Errorf("Password() error = %v, want ErrNotTerminal", err)
 	}
-	if err := u.Proceed(t.Context(), "Continue? "); !errors.Is(err, ErrNotTerminal) {
-		t.Errorf("Proceed() error = %v, want ErrNotTerminal", err)
+	if _, err := u.Select(t.Context(), "Select a CA", []Item{{Label: "a"}}, 0); !errors.Is(err, ErrNotTerminal) {
+		t.Errorf("Select() error = %v, want ErrNotTerminal", err)
 	}
 }
 
 func TestLine(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
-	u := New(pipeWith(t, "admin\n", false), &out, true)
+	u := New(pipeWith(t, "admin\n", false), &out, true, Size{}, Palette{})
 
 	got, err := u.Line(t.Context(), "Principal: ")
 	if err != nil || got != "admin" {
@@ -87,7 +87,7 @@ func TestLine(t *testing.T) {
 
 func TestLineEndOfInput(t *testing.T) {
 	t.Parallel()
-	u := New(pipeWith(t, "", false), &bytes.Buffer{}, true)
+	u := New(pipeWith(t, "", false), &bytes.Buffer{}, true, Size{}, Palette{})
 	if _, err := u.Line(t.Context(), "Principal: "); !errors.Is(err, ErrCancelled) {
 		t.Errorf("Line() error = %v, want ErrCancelled", err)
 	}
@@ -97,7 +97,7 @@ func TestLineEndOfInput(t *testing.T) {
 // although the read behind it never finishes.
 func TestLineCancelled(t *testing.T) {
 	t.Parallel()
-	u := New(pipeWith(t, "", true), &bytes.Buffer{}, true)
+	u := New(pipeWith(t, "", true), &bytes.Buffer{}, true, Size{}, Palette{})
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := u.Line(ctx, "Principal: "); !errors.Is(err, context.DeadlineExceeded) {
@@ -105,55 +105,45 @@ func TestLineCancelled(t *testing.T) {
 	}
 }
 
-// TestWaitForEnter drives what Proceed does once the terminal is in raw mode.
-// Raw mode itself needs a terminal, so it is left to the spike.
-func TestWaitForEnter(t *testing.T) {
+// TestKeySourceLeavesTheRest checks a menu stops reading at the key that ended
+// it. Anything typed after belongs to whatever asks next, which through a jump
+// host can be ssh asking for a passphrase.
+func TestKeySourceLeavesTheRest(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name    string
-		input   string
-		wantErr error
-	}{
-		{name: "carriage return", input: "\r"},
-		{name: "line feed", input: "\n"},
-		{name: "other keys ignored", input: "xyz\r"},
-		{name: "ctrl-c", input: "\x03", wantErr: ErrCancelled},
-		{name: "ctrl-d", input: "\x04", wantErr: ErrCancelled},
-		{name: "q", input: "q", wantErr: ErrCancelled},
-		{name: "end of input", input: "", wantErr: ErrCancelled},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			u := New(pipeWith(t, tc.input, false), &bytes.Buffer{}, true)
-			if err := u.waitForEnter(t.Context()); !errors.Is(err, tc.wantErr) {
-				t.Errorf("waitForEnter() error = %v, want %v", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-func TestWaitForEnterCancelled(t *testing.T) {
-	t.Parallel()
-	u := New(pipeWith(t, "", true), &bytes.Buffer{}, true)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	if err := u.waitForEnter(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("waitForEnter() error = %v, want the context's error", err)
-	}
-}
-
-// TestWaitForEnterLeavesTheRest checks the menu stops reading at the key that
-// ended it. Anything typed after belongs to whatever asks next, which through
-// a jump host can be ssh asking for a passphrase.
-func TestWaitForEnterLeavesTheRest(t *testing.T) {
-	t.Parallel()
-	u := New(pipeWith(t, "\rnext answer\n", false), &bytes.Buffer{}, true)
-	if err := u.waitForEnter(t.Context()); err != nil {
-		t.Fatalf("waitForEnter() error = %v", err)
+	u := New(pipeWith(t, "\rnext answer\n", false), &bytes.Buffer{}, true, Size{}, Palette{})
+	keys := newKeySource(u.in)
+	k, ok := keys.next(t.Context())
+	keys.close()
+	if !ok || k.r != keyEnter {
+		t.Fatalf("next() = %q, %t; want Enter", k.r, ok)
 	}
 	got, err := u.ReadLine()
 	if err != nil || got != "next answer" {
 		t.Errorf("ReadLine() after the menu = %q, %v; want %q", got, err, "next answer")
+	}
+}
+
+// TestKeySourceMore checks a key reports whether more input waits behind it,
+// which is how a bare Escape is told from the start of an arrow key.
+func TestKeySourceMore(t *testing.T) {
+	t.Parallel()
+	u := New(pipeWith(t, "\x1b[A", false), &bytes.Buffer{}, true, Size{}, Palette{})
+	keys := newKeySource(u.in)
+	defer keys.close()
+	k, ok := keys.next(t.Context())
+	if !ok || k.r != keyEscape || !k.more {
+		t.Errorf("next() = %q, more %t, ok %t; want Escape with more behind it", k.r, k.more, ok)
+	}
+}
+
+func TestKeySourceCancelled(t *testing.T) {
+	t.Parallel()
+	u := New(pipeWith(t, "", true), &bytes.Buffer{}, true, Size{}, Palette{})
+	keys := newKeySource(u.in)
+	defer keys.close()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, ok := keys.next(ctx); ok {
+		t.Error("next() ok = true, want false once the context is cancelled")
 	}
 }

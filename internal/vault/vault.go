@@ -1,6 +1,7 @@
 // Package vault is a client for the few parts of Vault's HTTP API that cash
-// uses: the health check, logging in, an SSH CA's public key and signing, and
-// the token's own lookup and revocation.
+// uses: the health check, logging in, finding SSH CAs and their roles, an SSH
+// CA's public key and signing, and the token's own capabilities, lookup and
+// revocation.
 package vault
 
 import (
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -286,14 +288,181 @@ func (c *Client) PublicKey(ctx context.Context, mount string) (string, error) {
 	return key, nil
 }
 
+// Mount is a secrets engine mount.
+type Mount struct {
+	// Path is the mount path, without the trailing "/" Vault adds to it.
+	Path        string
+	Description string
+}
+
+// SSHMounts lists the SSH secrets engines the token can use, sorted by path.
+//
+// It reads sys/internal/ui/mounts, which lists the mounts the token holds any
+// capability on and needs no policy of its own. sys/mounts lists every mount,
+// but needs a read grant on it that users may not have.
+func (c *Client) SSHMounts(ctx context.Context) ([]Mount, error) {
+	const path = "sys/internal/ui/mounts"
+	status, body, err := c.send(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list mounts on %s: %w", c.server, err)
+	}
+	if status != http.StatusOK {
+		return nil, apiError(http.MethodGet, path, status, body)
+	}
+	var resp struct {
+		Data struct {
+			Secret map[string]struct {
+				Type        string `json:"type"`
+				Description string `json:"description"`
+			} `json:"secret"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("read mounts from %s: %w", c.server, err)
+	}
+	var mounts []Mount
+	for p, m := range resp.Data.Secret {
+		if m.Type == "ssh" {
+			mounts = append(mounts, Mount{Path: strings.TrimSuffix(p, "/"), Description: m.Description})
+		}
+	}
+	slices.SortFunc(mounts, func(a, b Mount) int { return strings.Compare(a.Path, b.Path) })
+	return mounts, nil
+}
+
+// Roles lists the names of the roles on the SSH CA at mount, which needs the
+// list capability on <mount>/roles. A mount with no roles gives an empty list.
+func (c *Client) Roles(ctx context.Context, mount string) ([]string, error) {
+	path := escapeMount(mount) + "/roles"
+	status, body, err := c.send(ctx, http.MethodGet, path+"?list=true", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list roles on %q on %s: %w", mount, c.server, err)
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		// Vault answers a list with nothing in it as not found, with no
+		// message. A not found with a message is something else, such as a
+		// path no mount serves.
+		if e := apiError("LIST", path, status, body); len(e.Errors) > 0 {
+			return nil, e
+		}
+		return nil, nil
+	default:
+		return nil, apiError("LIST", path, status, body)
+	}
+	var resp struct {
+		Data struct {
+			Keys []string `json:"keys"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("read roles on %q from %s: %w", mount, c.server, err)
+	}
+	return resp.Data.Keys, nil
+}
+
+// Role is what an SSH role says about who it signs for.
+type Role struct {
+	// AllowedUsers are the principals the role allows, as Vault returns them.
+	// "*" allows any, and an entry may be an identity template, such as
+	// {{identity.entity.name}}, which only Vault can expand.
+	AllowedUsers []string
+
+	// DefaultUser is the principal a certificate is signed for when none is
+	// asked for.
+	DefaultUser string
+}
+
+// Role reads role on the SSH CA at mount, which needs the read capability on
+// <mount>/roles/<role>.
+func (c *Client) Role(ctx context.Context, mount, role string) (*Role, error) {
+	path := escapeMount(mount) + "/roles/" + url.PathEscape(role)
+	status, body, err := c.send(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("read role %q on %q on %s: %w", role, mount, c.server, err)
+	}
+	if status != http.StatusOK {
+		return nil, apiError(http.MethodGet, path, status, body)
+	}
+	var resp struct {
+		Data struct {
+			AllowedUsers string `json:"allowed_users"`
+			DefaultUser  string `json:"default_user"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("read role %q on %q from %s: %w", role, mount, c.server, err)
+	}
+	r := &Role{DefaultUser: strings.TrimSpace(resp.Data.DefaultUser)}
+	for u := range strings.SplitSeq(resp.Data.AllowedUsers, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			r.AllowedUsers = append(r.AllowedUsers, u)
+		}
+	}
+	return r, nil
+}
+
+// SignCheck is a mount and a role on it, to ask whether the token may sign
+// with them.
+type SignCheck struct {
+	Mount string
+	Role  string
+}
+
+// CanSign asks Vault, in one request to sys/capabilities-self, whether the
+// token may sign with each of checks. The default policy allows the request.
+//
+// The answer holds only the checks Vault gave an answer for, so a check
+// missing from it is one cash cannot tell either way.
+func (c *Client) CanSign(ctx context.Context, checks []SignCheck) (map[SignCheck]bool, error) {
+	const path = "sys/capabilities-self"
+	// Vault matches policies against the path as written, so these are not
+	// escaped the way a URL is.
+	paths := make([]string, len(checks))
+	for i, ch := range checks {
+		paths[i] = strings.Trim(ch.Mount, "/") + "/sign/" + ch.Role
+	}
+	payload, err := json.Marshal(map[string][]string{"paths": paths})
+	if err != nil {
+		return nil, err
+	}
+	status, body, err := c.send(ctx, http.MethodPost, path, payload)
+	if err != nil {
+		return nil, fmt.Errorf("check capabilities on %s: %w", c.server, err)
+	}
+	if status != http.StatusOK {
+		return nil, apiError(http.MethodPost, path, status, body)
+	}
+	var resp struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("read capabilities from %s: %w", c.server, err)
+	}
+	can := make(map[SignCheck]bool, len(checks))
+	for i, ch := range checks {
+		var caps []string
+		if raw, ok := resp.Data[paths[i]]; !ok || json.Unmarshal(raw, &caps) != nil {
+			continue
+		}
+		// Signing is a POST, which Vault checks as update. A root token holds
+		// root in place of every other capability, and deny overrides both.
+		can[ch] = !slices.Contains(caps, "deny") &&
+			(slices.Contains(caps, "update") || slices.Contains(caps, "root"))
+	}
+	return can, nil
+}
+
 // SignRequest is a user key to sign and what to sign it for.
 type SignRequest struct {
 	// PublicKey is the key to sign, in authorized_keys form.
 	PublicKey string
 
-	// Principals are the users the certificate is valid for. Empty leaves
-	// them to the role's default_user.
-	Principals []string
+	// Principal is the user the certificate is valid for. Empty leaves it to
+	// the role's default_user. Vault reads valid_principals as a list
+	// separated by commas, so a principal containing one is sent as several.
+	Principal string
 
 	// TTL is the lifetime asked for, rounded up to a whole second. Zero leaves
 	// it to the role.
@@ -306,8 +475,8 @@ type SignRequest struct {
 func (c *Client) Sign(ctx context.Context, mount, role string, r SignRequest) (string, error) {
 	path := escapeMount(mount) + "/sign/" + url.PathEscape(role)
 	fields := map[string]string{"public_key": r.PublicKey, "cert_type": "user"}
-	if len(r.Principals) > 0 {
-		fields["valid_principals"] = strings.Join(r.Principals, ",")
+	if r.Principal != "" {
+		fields["valid_principals"] = r.Principal
 	}
 	if r.TTL > 0 {
 		seconds := (r.TTL + time.Second - 1) / time.Second
@@ -438,7 +607,28 @@ func apiError(method, path string, status int, body []byte) *APIError {
 		Errors []string `json:"errors"`
 	}
 	if json.Unmarshal(body, &resp) == nil {
-		e.Errors = resp.Errors
+		for _, msg := range resp.Errors {
+			if msg = flatten(msg); msg != "" {
+				e.Errors = append(e.Errors, msg)
+			}
+		}
 	}
 	return e
+}
+
+// flatten turns a message in the form Vault gives a list of errors, as in
+// "1 error occurred:\n\t* permission denied\n\n", into "permission denied",
+// so that each message fits on the one line that reports it.
+func flatten(msg string) string {
+	lines := strings.Split(strings.TrimSpace(msg), "\n")
+	if len(lines) < 2 || !strings.HasSuffix(lines[0], "occurred:") {
+		return strings.TrimSpace(msg)
+	}
+	var items []string
+	for _, l := range lines[1:] {
+		if l = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "*")); l != "" {
+			items = append(items, l)
+		}
+	}
+	return strings.Join(items, "; ")
 }

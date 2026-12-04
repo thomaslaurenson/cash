@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/thomaslaurenson/cash/internal/tunnel"
@@ -56,6 +57,12 @@ type vaultSettings struct {
 	jumpKey string
 }
 
+// roleFor returns the role to sign with on mount: the role setting with
+// {mount} standing for the mount path, or empty when there is none.
+func (v vaultSettings) roleFor(mount string) string {
+	return strings.ReplaceAll(v.role, "{mount}", mount)
+}
+
 // route is a client for Vault and the way it reaches it.
 type route struct {
 	client *vault.Client
@@ -83,10 +90,7 @@ func (a *App) connect(ctx context.Context, v vaultSettings, interactive bool, er
 		}
 		caCert = b
 	}
-	progress := io.Discard
-	if isTerminal(errw) {
-		progress = errw
-	}
+	progress := progressWriter(errw)
 
 	var tun *tunnel.Dialer
 	if v.jump != "" {

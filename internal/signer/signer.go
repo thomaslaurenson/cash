@@ -41,9 +41,9 @@ type Request struct {
 	// with. Nil skips the check.
 	CAKey ssh.PublicKey
 
-	// Principals and TTL are what vault.SignRequest asks for.
-	Principals []string
-	TTL        time.Duration
+	// Principal and TTL are what vault.SignRequest asks for.
+	Principal string
+	TTL       time.Duration
 }
 
 // Result is a signed key.
@@ -72,9 +72,9 @@ func Sign(ctx context.Context, ca CA, r Request) (*Result, error) {
 		return nil, err
 	}
 	signed, err := ca.Sign(ctx, r.Mount, r.Role, vault.SignRequest{
-		PublicKey:  strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
-		Principals: r.Principals,
-		TTL:        r.TTL,
+		PublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))),
+		Principal: r.Principal,
+		TTL:       r.TTL,
 	})
 	if err != nil {
 		return nil, err
