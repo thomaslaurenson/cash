@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
 	"github.com/thomaslaurenson/cash/internal/favourites"
@@ -533,6 +534,47 @@ func TestPickAtATerminal(t *testing.T) {
 				if !strings.Contains(shown, s) {
 					t.Errorf("the terminal shows:\n%s\nwant %q", shown, s)
 				}
+			}
+		})
+	}
+}
+
+// TestReplaceAtATerminal checks the question before replacing a valid
+// certificate from another CA, which keeps it unless Replace it is chosen.
+func TestReplaceAtATerminal(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		keys        string
+		wantReplace bool
+	}{
+		{name: "keep it", keys: "\r"},
+		{name: "replace it", keys: "replace\r", wantReplace: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, nil, favMgmt)
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin"); err != nil {
+				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+			}
+			steps := []step{{"Password for jdoe: ", devPassword + "\r"},
+				{"has a certificate from another CA", tc.keys}}
+			_, shown, err := runTerminal(t, r.home, steps, "--vault", "dev", "--ca", "ssh_ca_management",
+				"--role", "signer", "-n", "admin")
+			if tc.wantReplace {
+				if err != nil || !strings.Contains(shown, "[+] Signed ssh_ca_management") {
+					t.Errorf("sign error = %v; the terminal shows:\n%s\nwant it signed", err, shown)
+				}
+				return
+			}
+			if !strings.Contains(shown, "[!] ssh_ca_management: kept the certificate from another CA") {
+				t.Errorf("err = %v; the terminal shows:\n%s\nwant the certificate kept", err, shown)
+			}
+			cert := readCert(t, filepath.Join(r.home, ".ssh", "ssh_ca_management"))
+			if ssh.FingerprintSHA256(cert.SignatureKey) != ssh.FingerprintSHA256(r.prod.ca.PublicKey()) {
+				t.Error("the certificate was replaced, want it kept")
 			}
 		})
 	}

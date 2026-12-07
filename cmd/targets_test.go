@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
+	"github.com/thomaslaurenson/cash/internal/knowncas"
 )
 
 const devPassword = "dev horse"
@@ -442,6 +445,160 @@ func TestCompleteConfigured(t *testing.T) {
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("complete(%q) = %q, want %q", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestKnownCAs checks each CA a run reaches is recorded by vault and mount, a
+// one-off vault by its address, and a CA that does not exist is not.
+func TestKnownCAs(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, nil, favMgmt, favDeploy)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "--all", "--password-stdin"); err != nil {
+		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+	}
+	addr, caCert := startVault(t, r.prod)
+	args := []string{"--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
+		"--role", "signer", "-n", "admin", "--ca", "team/infra", "--ca", "ssh_ca_nope", "--password-stdin"}
+	if _, _, err := runHome(t, r.home, fakePassword+"\n", args...); err == nil {
+		t.Fatal("sign with a missing CA error = nil, want exit code 1")
+	}
+
+	known, err := knowncas.Load(knowncas.Path(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodFP := ssh.FingerprintSHA256(r.prod.ca.PublicKey())
+	for _, c := range []struct{ vault, mount, want string }{
+		{"prod", "ssh_ca_management", prodFP},
+		{"dev", "ssh_ca_deploy", ssh.FingerprintSHA256(r.dev.ca.PublicKey())},
+		{addr, "team/infra", prodFP},
+	} {
+		if got, ok := known.Get(c.vault, c.mount); !ok || got != c.want {
+			t.Errorf("known CA %s/%s = %q, %t; want %q", c.vault, c.mount, got, ok, c.want)
+		}
+	}
+	if _, ok := known.Get(addr, "ssh_ca_nope"); ok {
+		t.Error("a CA that does not exist was recorded")
+	}
+}
+
+// TestMinValid checks a certificate with min_valid left is skipped without
+// connecting, and each thing that makes it sign again.
+func TestMinValid(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		args    []string
+		before  func(t *testing.T, home string)
+		wantNew bool
+	}{
+		{name: "current, skipped"},
+		{name: "--force", args: []string{"--force"}, wantNew: true},
+		{name: "--min-valid 0", args: []string{"--min-valid", "0"}, wantNew: true},
+		{name: "--min-valid above what is left", args: []string{"--min-valid", "2h"}, wantNew: true},
+		{name: "another principal", args: []string{"-n", "deploy"}, wantNew: true},
+		{name: "CA not recorded", wantNew: true, before: func(t *testing.T, home string) {
+			if err := os.Remove(knowncas.Path(home)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "CA recorded differs", wantNew: true, before: func(t *testing.T, home string) {
+			writeJSON(t, knowncas.Path(home), knowncas.File{Version: 1,
+				CAs: map[string]string{"prod/ssh_ca_management": "SHA256:another"}})
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, map[string]any{"min_valid": "30m"}, favMgmt)
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+			}
+			if tc.before != nil {
+				tc.before(t, r.home)
+			}
+			before, _, _ := r.prod.seen()
+
+			args := append([]string{"mgmt", "--password-stdin"}, tc.args...)
+			stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", args...)
+			if err != nil {
+				t.Fatalf("second sign error = %v; stderr:\n%s", err, stderr)
+			}
+			if want := filepath.Join(r.home, ".ssh", "ssh_ca_management"); strings.TrimSpace(stdout) != want {
+				t.Errorf("stdout = %q, want the key path whether signed or not", stdout)
+			}
+			after, _, _ := r.prod.seen()
+			if signedAgain := len(after) > len(before); signedAgain != tc.wantNew {
+				t.Errorf("connected again = %t, want %t; requests %q", signedAgain, tc.wantNew, after[len(before):])
+			}
+		})
+	}
+}
+
+// TestMinValidTakesTheLine checks a vault that needs no login still takes its
+// line of stdin, so the next vault reads its own password.
+func TestMinValidTakesTheLine(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, map[string]any{"min_valid": "30m"}, favMgmt, favDeploy)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+		t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+	}
+	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "--all", "--password-stdin")
+	if err != nil {
+		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+	}
+	if got := strings.Fields(stdout); len(got) != 2 {
+		t.Errorf("stdout = %q, want both key paths", got)
+	}
+}
+
+// TestReplace checks a sign that would replace a valid certificate from
+// another CA fails without a terminal, unless --replace is given. prod and dev
+// both have a CA at ssh_ca_management, so they share its key file.
+func TestReplace(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		replace     bool
+		wantReplace bool
+	}{
+		{name: "refused without --replace"},
+		{name: "--replace", replace: true, wantReplace: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.write(t, nil, favMgmt)
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin"); err != nil {
+				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
+			}
+			args := []string{"--vault", "dev", "--ca", "ssh_ca_management", "--role", "signer", "-n", "admin",
+				"--password-stdin"}
+			if tc.replace {
+				args = append(args, "--replace")
+			}
+			_, stderr, err := runHome(t, r.home, devPassword+"\n", args...)
+			if tc.wantReplace && err != nil {
+				t.Fatalf("sign --replace error = %v; stderr:\n%s", err, stderr)
+			}
+			if !tc.wantReplace && !strings.Contains(stderr, "is from another CA and valid for another") {
+				t.Errorf("err = %v, stderr = %q; want the other CA's certificate reported", err, stderr)
+			}
+
+			cert := readCert(t, filepath.Join(r.home, ".ssh", "ssh_ca_management"))
+			want := r.prod.ca.PublicKey()
+			if tc.wantReplace {
+				want = r.dev.ca.PublicKey()
+			}
+			if ssh.FingerprintSHA256(cert.SignatureKey) != ssh.FingerprintSHA256(want) {
+				t.Errorf("certificate signed by %s, want %s", ssh.FingerprintSHA256(cert.SignatureKey),
+					ssh.FingerprintSHA256(want))
 			}
 		})
 	}

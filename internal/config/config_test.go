@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const example = `{
@@ -51,6 +52,13 @@ func TestParse(t *testing.T) {
 	if c.KeyDir != "~/.ssh" {
 		t.Errorf("KeyDir = %q, want ~/.ssh", c.KeyDir)
 	}
+	if c.MinValidDuration() != 0 {
+		t.Errorf("MinValidDuration() = %v with none set, want 0", c.MinValidDuration())
+	}
+	c.MinValid = "90m"
+	if c.MinValidDuration() != 90*time.Minute {
+		t.Errorf("MinValidDuration() = %v, want 1h30m", c.MinValidDuration())
+	}
 }
 
 func TestParseRejects(t *testing.T) {
@@ -71,6 +79,8 @@ func TestParseRejects(t *testing.T) {
 		{name: "no version", data: `{"vaults": {}}`, want: "version 0: want 1"},
 		{name: "later version", data: `{"version": 2, "vaults": {}}`, want: "version 2: want 1"},
 		{name: "no vaults", data: `{"version": 1}`, want: "no vaults"},
+		{name: "min_valid not a duration", data: `{"version": 1, "min_valid": "1 hour", "vaults": {"prod": {
+			"address": "https://v", "method": "ldap"}}}`, want: `min_valid "1 hour"`},
 		{name: "no address", data: vault(`"method": "ldap"`), want: `vault "prod": address is required`},
 		{name: "address not a URL", data: vault(`"address": "vault.example.org", "method": "ldap"`),
 			want: `address "vault.example.org": want an http or https URL`},
