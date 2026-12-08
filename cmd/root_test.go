@@ -90,7 +90,7 @@ func TestRootHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run(--help) error = %v", err)
 	}
-	for _, want := range []string{"cash [favourite...]", "version", "completion", "--debug"} {
+	for _, want := range []string{"sign", "save", "version", "completion", "--debug"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("help = %q, want it to mention %q", stdout, want)
 		}
@@ -336,6 +336,14 @@ func fill(args []string, addr, caCert, keyDir string) []string {
 	return out
 }
 
+// signCmd puts sign in front of args, unless they already run cash save.
+func signCmd(args []string) []string {
+	if len(args) > 0 && args[0] == "save" {
+		return args
+	}
+	return append([]string{"sign"}, args...)
+}
+
 // signArgs is a sign as the fake's user, with the password piped, to which a
 // test adds the CAs and the flags it is about.
 func signArgs(extra ...string) []string {
@@ -458,7 +466,7 @@ func TestSign(t *testing.T) {
 				input = fakePassword + "\n"
 			}
 
-			stdout, stderr, err := runHome(t, home, input, fill(tc.args, addr, ca, keyDir)...)
+			stdout, stderr, err := runHome(t, home, input, signCmd(fill(tc.args, addr, ca, keyDir))...)
 			if err != nil {
 				t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 			}
@@ -556,7 +564,7 @@ func TestSignSomeFail(t *testing.T) {
 			addr, ca := startVault(t, f)
 			keyDir := t.TempDir()
 
-			stdout, stderr, err := runWith(t, fakePassword+"\n", fill(tc.args, addr, ca, keyDir)...)
+			stdout, stderr, err := runWith(t, fakePassword+"\n", signCmd(fill(tc.args, addr, ca, keyDir))...)
 			var ec *ExitCodeError
 			if !errors.As(err, &ec) || ec.Code != 1 {
 				t.Fatalf("sign error = %v, want exit code 1; stderr:\n%s", err, stderr)
@@ -634,7 +642,7 @@ func TestSignRejects(t *testing.T) {
 			f := newFakeVault(t)
 			addr, _ := startVault(t, f)
 
-			stdout, _, err := runWith(t, "secret\n", fill(tc.args, addr, "", "")...)
+			stdout, _, err := runWith(t, "secret\n", signCmd(fill(tc.args, addr, "", ""))...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to name %s", tc.args, err, tc.want)
 			}
@@ -674,7 +682,7 @@ func TestSignVaultRefuses(t *testing.T) {
 			keyDir := t.TempDir()
 
 			args := signArgs(append(slices.Clone(tc.extra), "--role", "signer", "-n", "admin", "--ca", "ssh_ca_management")...)
-			stdout, _, err := runWith(t, tc.password+"\n", fill(args, addr, ca, keyDir)...)
+			stdout, _, err := runWith(t, tc.password+"\n", signCmd(fill(args, addr, ca, keyDir))...)
 			if err == nil {
 				t.Fatal("sign error = nil, want the refusal")
 			}
@@ -714,7 +722,7 @@ func TestSignDebug(t *testing.T) {
 				args = append(args, "--debug")
 			}
 
-			_, stderr, err := runWith(t, fakePassword+"\n", fill(args, addr, ca, t.TempDir())...)
+			_, stderr, err := runWith(t, fakePassword+"\n", signCmd(fill(args, addr, ca, t.TempDir()))...)
 			if err != nil {
 				t.Fatalf("sign error = %v", err)
 			}

@@ -502,12 +502,13 @@ func (s *signRun) describeFavourite(fav favourites.Favourite) string {
 	if err != nil {
 		return detail
 	}
-	return detail + ", " + certificateLeft(key, time.Now())
+	return detail + ", " + certificateLeft(key, fav.Principal, time.Now())
 }
 
 // certificateLeft says how long the certificate for the key at key has left at
-// now, or why there is nothing to say.
-func certificateLeft(key string, now time.Time) string {
+// now, or why there is nothing to say. A certificate that does not carry
+// principal, when that is set, is not the one the favourite signs for.
+func certificateLeft(key, principal string, now time.Time) string {
 	data, err := os.ReadFile(keys.CertificatePath(key))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "no certificate"
@@ -518,6 +519,9 @@ func certificateLeft(key string, now time.Time) string {
 	cert, err := keys.ParseCertificate(data)
 	if err != nil {
 		return "certificate unreadable"
+	}
+	if principal != "" && !slices.Contains(cert.ValidPrincipals, principal) {
+		return "for another principal"
 	}
 	if cert.ValidBefore == ssh.CertTimeInfinity {
 		return "valid until revoked"

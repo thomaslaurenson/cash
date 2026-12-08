@@ -64,32 +64,37 @@ func NewRootCmd(home string, noColour bool, in *os.File, out, errw io.Writer) *c
 		logger:   slog.New(slog.DiscardHandler),
 	}
 
-	var f signFlags
 	root := &cobra.Command{
-		Use:               "cash [favourite...]",
-		Short:             "Sign SSH keys with a Vault SSH CA",
-		Args:              cobra.ArbitraryArgs,
+		Use:   "cash",
+		Short: "Sign SSH keys with a Vault SSH CA",
+		Long: "Sign SSH keys with a Vault SSH CA.\n\n" +
+			"With no command, cash lists the favourites and the time each certificate has left.",
+		Example: `  # List the favourites and the time each certificate has left
+  cash
+
+  # Sign a favourite
+  cash sign mgmt
+
+  # Sign with a CA, then save it as a favourite
+  cash save mgmt --vault prod --ca ssh_ca_management`,
+		Args:              cobra.NoArgs,
+		ValidArgsFunction: cobra.NoFileCompletions,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		Version:           Version,
-		ValidArgsFunction: a.completeFavourites,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			a.logger = newLogger(cmd.ErrOrStderr(), a.debug)
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := noEmptyFlags(cmd.Flags()); err != nil {
-				return err
-			}
-			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, args, reservedNames(cmd.Root()))
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return a.runList(cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errw)
 	root.PersistentFlags().BoolVar(&a.debug, "debug", false, "write diagnostics to stderr")
-	f.register(root.Flags())
-	_ = root.RegisterFlagCompletionFunc("vault", a.completeVaults)
 
+	root.AddCommand(a.newSignCmd())
 	root.AddCommand(a.newSaveCmd())
 	root.AddCommand(newVersionCmd())
 	return root
@@ -162,7 +167,7 @@ func (f vaultFlags) anySet() bool {
 		f.tlsServerName != "" || f.jump != "" || f.jumpKey != ""
 }
 
-// signFlags are the bare invocation's flags, which cash save shares.
+// signFlags are cash sign's flags, which cash save shares.
 type signFlags struct {
 	vault         vaultFlags
 	vaultName     string

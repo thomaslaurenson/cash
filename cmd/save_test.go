@@ -87,7 +87,7 @@ func TestSaveVault(t *testing.T) {
 				t.Errorf("saved %+v, %t; want %+v", got, ok, wantFav)
 			}
 
-			stdout, stderr, err := runHome(t, home, fakePassword+"\n", "mgmt", "--key-dir", keyDir, "--password-stdin")
+			stdout, stderr, err := runHome(t, home, fakePassword+"\n", "sign", "mgmt", "--key-dir", keyDir, "--password-stdin")
 			if err != nil || strings.TrimSpace(stdout) != filepath.Join(keyDir, "ssh_ca_management") {
 				t.Errorf("sign mgmt = %q, %v; stderr:\n%s", stdout, err, stderr)
 			}

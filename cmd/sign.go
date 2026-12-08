@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/thomaslaurenson/cash/internal/config"
@@ -22,6 +23,38 @@ import (
 	"github.com/thomaslaurenson/cash/internal/signer"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
+
+// newSignCmd builds sign, which signs each favourite named and each CA given
+// with --ca, asking at a terminal for whatever the run still needs.
+func (a *App) newSignCmd() *cobra.Command {
+	var f signFlags
+	cmd := &cobra.Command{
+		Use:   "sign [favourite...]",
+		Short: "Sign favourites, or the CAs given with --ca",
+		Example: `  # Choose a favourite, or a vault, CA and principal, then sign
+  cash sign
+
+  # Sign favourites, logging in once per vault
+  cash sign mgmt deploy
+
+  # Sign with a CA on a configured vault
+  cash sign --vault prod --ca ssh_ca_management
+
+  # Sign with a one-off vault given by flags, with no config
+  cash sign --address https://vault.example.org --method ldap --ca ssh_ca_management`,
+		Args:              cobra.ArbitraryArgs,
+		ValidArgsFunction: a.completeFavourites,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := noEmptyFlags(cmd.Flags()); err != nil {
+				return err
+			}
+			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, args, reservedNames(cmd.Root()))
+		},
+	}
+	f.register(cmd.Flags())
+	_ = cmd.RegisterFlagCompletionFunc("vault", a.completeVaults)
+	return cmd
+}
 
 // signRun is what one sign does, settled from its flags, the config and the
 // favourites before anything connects.
@@ -89,7 +122,7 @@ type outcome struct {
 	err error
 }
 
-// runSign is the bare invocation, which signs each target, a vault at a time.
+// runSign signs each target, a vault at a time, for cash sign and cash save.
 //
 // It prints the key path of every target that signed on out, in target order,
 // so that ssh -i "$(cash ...)" works. A target that fails does not stop the

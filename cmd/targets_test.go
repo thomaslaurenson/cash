@@ -154,7 +154,7 @@ func TestSignConfigured(t *testing.T) {
 			r := newRig(t)
 			r.write(t, tc.extra, tc.favs...)
 
-			args := append(slices.Clone(tc.args), "--password-stdin")
+			args := append(signCmd(tc.args), "--password-stdin")
 			stdout, stderr, err := runHome(t, r.home, tc.input+"\n", args...)
 			if err != nil {
 				t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
@@ -259,7 +259,7 @@ func TestSignConfiguredRejects(t *testing.T) {
 			}
 			r.write(t, nil, tc.favs...)
 
-			args := append(slices.Clone(tc.args), "--password-stdin", "-n", "admin")
+			args := append(signCmd(tc.args), "--password-stdin", "-n", "admin")
 			stdout, _, err := runHome(t, r.home, fakePassword+"\n", args...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to say %q", tc.args, err, tc.want)
@@ -295,7 +295,7 @@ func TestSignOneOffRejects(t *testing.T) {
 			if tc.name != "no config and no address" {
 				args = append([]string{"--address", "https://vault.example.org", "--method", "token"}, args...)
 			}
-			_, _, err := runWith(t, "", args...)
+			_, _, err := runWith(t, "", signCmd(args)...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to name %s", args, err, tc.want)
 			}
@@ -312,7 +312,7 @@ func TestSignSeveralVaultsOneFails(t *testing.T) {
 	r.dev.healthStatus = http.StatusServiceUnavailable
 	r.write(t, nil, favMgmt, favDeploy)
 
-	stdout, stderr, err := runHome(t, r.home, devPassword+"\n"+fakePassword+"\n", "deploy", "mgmt", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, devPassword+"\n"+fakePassword+"\n", "sign", "deploy", "mgmt", "--password-stdin")
 	var ec *ExitCodeError
 	if !errors.As(err, &ec) || ec.Code != 1 {
 		t.Fatalf("sign error = %v, want exit code 1; stderr:\n%s", err, stderr)
@@ -350,7 +350,7 @@ func TestSave(t *testing.T) {
 		t.Errorf("saved %+v, %t; want %+v", got, ok, want)
 	}
 
-	stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--password-stdin")
 	if err != nil || strings.TrimSpace(stdout) != filepath.Join(r.home, ".ssh", "ssh_ca_management") {
 		t.Errorf("sign mgmt = %q, %v; stderr:\n%s", stdout, err, stderr)
 	}
@@ -426,7 +426,7 @@ func TestCompleteConfigured(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stdout, _, err := runHome(t, r.home, "", append([]string{"__complete"}, tc.args...)...)
+			stdout, _, err := runHome(t, r.home, "", append([]string{"__complete", "sign"}, tc.args...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -451,11 +451,11 @@ func TestKnownCAs(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.write(t, nil, favMgmt, favDeploy)
-	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "mgmt", "deploy", "--password-stdin"); err != nil {
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "sign", "mgmt", "deploy", "--password-stdin"); err != nil {
 		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
 	addr, caCert := startVault(t, r.prod)
-	args := []string{"--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
+	args := []string{"sign", "--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
 		"--role", "signer", "-n", "admin", "--ca", "team/infra", "--ca", "ssh_ca_nope", "--password-stdin"}
 	if _, _, err := runHome(t, r.home, fakePassword+"\n", args...); err == nil {
 		t.Fatal("sign with a missing CA error = nil, want exit code 1")
@@ -508,7 +508,7 @@ func TestCurrent(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			r.write(t, nil, favMgmt)
-			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 			}
 			if tc.before != nil {
@@ -516,7 +516,7 @@ func TestCurrent(t *testing.T) {
 			}
 			before, _, _ := r.prod.seen()
 
-			args := append([]string{"mgmt", "--password-stdin"}, tc.args...)
+			args := append([]string{"sign", "mgmt", "--password-stdin"}, tc.args...)
 			stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", args...)
 			if err != nil {
 				t.Fatalf("second sign error = %v; stderr:\n%s", err, stderr)
@@ -538,7 +538,7 @@ func TestCurrentExpired(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.write(t, nil, favMgmt)
-	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
 	known, err := knowncas.Load(knowncas.Path(r.home))
@@ -562,10 +562,10 @@ func TestCurrentTakesTheLine(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.write(t, nil, favMgmt, favDeploy)
-	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 		t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 	}
-	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "mgmt", "deploy", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "sign", "mgmt", "deploy", "--password-stdin")
 	if err != nil {
 		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
@@ -592,10 +592,10 @@ func TestReplace(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			r.write(t, nil, favMgmt)
-			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin"); err != nil {
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--password-stdin"); err != nil {
 				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 			}
-			args := []string{"--vault", "dev", "--ca", "ssh_ca_management", "--role", "signer", "-n", "admin",
+			args := []string{"sign", "--vault", "dev", "--ca", "ssh_ca_management", "--role", "signer", "-n", "admin",
 				"--password-stdin"}
 			if tc.replace {
 				args = append(args, "--replace")

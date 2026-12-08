@@ -85,7 +85,7 @@ type step struct {
 	keys string
 }
 
-// runTerminal runs args with a pseudo terminal as stdin and stderr, as at a
+// runTerminal runs cash sign with args, with a pseudo terminal as stdin and stderr, as at a
 // person's terminal, and types each step's keys once its prompt is shown. It
 // returns stdout, what the terminal showed as plain text, and the error.
 func runTerminal(t *testing.T, home string, steps []step, args ...string) (stdout, shown string, runErr error) {
@@ -104,7 +104,7 @@ func runTerminalRaw(t *testing.T, home string, noColour bool, steps []step, args
 
 	var out bytes.Buffer
 	root := NewRootCmd(home, noColour, slave, &out, slave)
-	root.SetArgs(args)
+	root.SetArgs(append([]string{"sign"}, args...))
 	done := make(chan error, 1)
 	go func() { done <- root.ExecuteContext(t.Context()) }()
 
@@ -515,7 +515,7 @@ func TestPickAtATerminal(t *testing.T) {
 			r.write(t, nil, tc.favs...)
 			keyDir := filepath.Join(r.home, ".ssh")
 			if tc.signed {
-				_, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin")
+				_, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin")
 				if err != nil {
 					t.Fatalf("sign before the run: %v; stderr:\n%s", err, stderr)
 				}
@@ -558,7 +558,7 @@ func TestReplaceAtATerminal(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			r.write(t, nil, favMgmt)
-			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin"); err != nil {
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--password-stdin"); err != nil {
 				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 			}
 			steps := []step{{"Password for jdoe: ", devPassword + "\r"},
