@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -19,7 +20,6 @@ import (
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
-	"github.com/thomaslaurenson/cash/internal/knowncas"
 	"github.com/thomaslaurenson/cash/internal/signer"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
@@ -92,10 +92,9 @@ type signRun struct {
 	home  string
 	flags vaultFlags
 
-	// known records the CA of each vault and mount the run reaches, and
-	// knownChanged says whether it needs saving.
-	known        *knowncas.File
-	knownChanged bool
+	// recorded holds the CAs the run reached that their vault's known_cas
+	// does not have, by vault name and mount path, to be saved once it ends.
+	recorded map[string]map[string]string
 }
 
 // target is one CA to sign with, resolved as far as it can be before
@@ -366,10 +365,11 @@ func (a *App) caKey(ctx context.Context, r *route, mount string) (ssh.PublicKey,
 // says what stopped it.
 //
 // It can stand when the run is not forced, and the certificate is for the
-// public key now on disk, was signed by the CA known_cas.json records for t's
-// vault and mount, carries the principal t asks for, and has not expired. A CA
+// public key now on disk, was signed by the CA its vault's known_cas records
+// for t's mount, carries the principal t asks for, and has not expired. A CA
 // not yet recorded never can, since nothing then says which CA signed the
-// certificate.
+// certificate, and so a one-off vault, which has nowhere to record one, always
+// signs.
 func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why string) {
 	switch {
 	case s.force:
@@ -377,8 +377,11 @@ func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why 
 	case t.ca == "":
 		return "", "the CA is still to be chosen"
 	}
-	fp, ok := s.known.Get(v.label(), t.ca)
-	if !ok {
+	fp, ok := v.knownCAs[t.ca]
+	switch {
+	case v.name == "":
+		return "", "a one-off vault has no CAs recorded"
+	case !ok:
 		return "", "no CA recorded for this vault and mount"
 	}
 	pubData, err := os.ReadFile(keys.PublicPath(t.key))
@@ -467,22 +470,59 @@ func fromOtherCA(key string, caKey ssh.PublicKey, now time.Time) (string, bool) 
 	return "valid for another " + timeLeft(rest), true
 }
 
-// recordCA notes key as the CA at mount on v, for known_cas.json.
+// recordCA notes key as the CA at mount on v, to be saved in v's known_cas
+// when the config does not already have it. A one-off vault has no entry in
+// the config to keep it in.
 func (s *signRun) recordCA(v vaultSettings, mount string, key ssh.PublicKey) {
-	if s.known.Record(v.label(), mount, ssh.FingerprintSHA256(key)) {
-		s.knownChanged = true
+	fp := ssh.FingerprintSHA256(key)
+	if v.name == "" || v.knownCAs[mount] == fp {
+		return
 	}
+	if s.recorded == nil {
+		s.recorded = map[string]map[string]string{}
+	}
+	if s.recorded[v.name] == nil {
+		s.recorded[v.name] = map[string]string{}
+	}
+	s.recorded[v.name][mount] = fp
 }
 
-// saveKnown writes known_cas.json when the run recorded a CA it did not know.
+// saveKnown adds the CAs the run recorded to their vaults' known_cas in the
+// config. The file is read again rather than reusing the copy read before
+// signing, so whatever another run changed in the meantime is kept, and a
+// vault that is not in it, such as one cash save failed to add, is left out.
+//
 // A failure is a warning: the signs have already happened, and the next run
 // that reaches the vault records the CA again.
 func (a *App) saveKnown(s *signRun) {
-	if !s.knownChanged {
+	if len(s.recorded) == 0 {
 		return
 	}
-	path := knowncas.Path(a.home)
-	if err := knowncas.Save(path, s.known); err != nil {
+	path := config.Path(a.home)
+	cfg, err := config.Load(path)
+	if err != nil {
+		a.logger.Warn("could not record the CAs reached", slog.String("path", path), slog.Any("error", err))
+		return
+	}
+	changed := false
+	for name, cas := range s.recorded {
+		cv, ok := cfg.Vaults[name]
+		if !ok {
+			continue
+		}
+		known := maps.Clone(cv.KnownCAs)
+		if known == nil {
+			known = map[string]string{}
+		}
+		maps.Copy(known, cas)
+		cv.KnownCAs = known
+		cfg.Vaults[name] = cv
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if err := config.Save(path, cfg); err != nil {
 		a.logger.Warn("could not record the CAs reached", slog.String("path", path), slog.Any("error", err))
 	}
 }

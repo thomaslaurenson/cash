@@ -3,9 +3,12 @@ package cmd
 import (
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
@@ -74,8 +77,14 @@ func TestSaveVault(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(cfg.Names(), tc.wantNames) || cfg.Vaults[tc.wantVault] != want {
+			got := cfg.Vaults[tc.wantVault]
+			known := got.KnownCAs["ssh_ca_management"]
+			got.KnownCAs = nil
+			if !slices.Equal(cfg.Names(), tc.wantNames) || !reflect.DeepEqual(got, want) {
 				t.Errorf("config vaults = %+v, want only %s: %+v", cfg.Vaults, tc.wantVault, want)
+			}
+			if fp := ssh.FingerprintSHA256(f.ca.PublicKey()); known != fp {
+				t.Errorf("vault %s known CA ssh_ca_management = %q, want %q", tc.wantVault, known, fp)
 			}
 			favs, err := favourites.Load(favourites.Path(home))
 			if err != nil {

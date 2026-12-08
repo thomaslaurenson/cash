@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +20,10 @@ const example = `{
       "auth_method": "ldap",
       "auth_username": "jdoe",
       "role": "{mount}_role",
-      "jump": "jdoe@bastion.example.org"
+      "jump": "jdoe@bastion.example.org",
+      "known_cas": {
+        "ssh_ca_management": "SHA256:Xq3ZdK0m9uYJ4bS8f1tWcA7nLr2pVe6hGiQo5MzTxNs"
+      }
     },
     "prod-onsite": {
       "address": "https://vault.example.org",
@@ -44,8 +48,9 @@ func TestParse(t *testing.T) {
 		t.Errorf("Names() = %q, want %q", c.Names(), want)
 	}
 	want := Vault{Address: "https://vault.example.org", AuthMethod: "ldap", AuthUsername: "jdoe",
-		Role: "{mount}_role", Jump: "jdoe@bastion.example.org"}
-	if got := c.Vaults["prod"]; got != want {
+		Role: "{mount}_role", Jump: "jdoe@bastion.example.org",
+		KnownCAs: map[string]string{"ssh_ca_management": "SHA256:Xq3ZdK0m9uYJ4bS8f1tWcA7nLr2pVe6hGiQo5MzTxNs"}}
+	if got := c.Vaults["prod"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("vault prod = %+v, want %+v", got, want)
 	}
 	if c.KeyDir != "~/.ssh" {
@@ -177,7 +182,7 @@ func TestSave(t *testing.T) {
 	if want := []string{"dev", "prod", "prod-local", "prod-onsite"}; !slices.Equal(again.Names(), want) {
 		t.Errorf("vaults after Save = %q, want %q", again.Names(), want)
 	}
-	if again.Vaults["prod"] != c.Vaults["prod"] {
+	if !reflect.DeepEqual(again.Vaults["prod"], c.Vaults["prod"]) {
 		t.Errorf("prod after Save = %+v, want %+v", again.Vaults["prod"], c.Vaults["prod"])
 	}
 	info, err := os.Stat(path)
@@ -208,6 +213,10 @@ func TestMatching(t *testing.T) {
 		{name: "no username", v: Vault{Address: "https://vault.example.org", AuthMethod: MethodLDAP}},
 		{name: "two the same", v: onsite, extra: map[string]Vault{"again": onsite},
 			want: []string{"again", "prod-onsite"}},
+		{name: "same apart from known CAs", v: onsite,
+			extra: map[string]Vault{"recorded": {Address: "https://vault.example.org", AuthMethod: MethodLDAP,
+				AuthUsername: "jdoe", KnownCAs: map[string]string{"ssh_ca_management": "SHA256:x"}}},
+			want: []string{"prod-onsite", "recorded"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,5 +232,23 @@ func TestMatching(t *testing.T) {
 				t.Errorf("Matching(%+v) = %q, want %q", tc.v, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestSameSettingsEveryField checks sameSettings compares every string field
+// of Vault but Role, so a field added later cannot be forgotten there.
+func TestSameSettingsEveryField(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[Vault]()
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if f.Type.Kind() != reflect.String {
+			continue
+		}
+		var changed Vault
+		reflect.ValueOf(&changed).Elem().Field(i).SetString("x")
+		if got, want := changed.sameSettings(Vault{}), f.Name == "Role"; got != want {
+			t.Errorf("sameSettings with only %s set = %t, want %t", f.Name, got, want)
+		}
 	}
 }

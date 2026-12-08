@@ -16,7 +16,6 @@ import (
 
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
-	"github.com/thomaslaurenson/cash/internal/knowncas"
 )
 
 const devPassword = "dev horse"
@@ -445,8 +444,9 @@ func TestCompleteConfigured(t *testing.T) {
 	}
 }
 
-// TestKnownCAs checks each CA a run reaches is recorded by vault and mount, a
-// one-off vault by its address, and a CA that does not exist is not.
+// TestKnownCAs checks each CA a run reaches is recorded in its vault's
+// known_cas in the config, and that neither a CA that does not exist nor one
+// reached on a one-off vault is.
 func TestKnownCAs(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -454,29 +454,48 @@ func TestKnownCAs(t *testing.T) {
 	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "sign", "mgmt", "deploy", "--password-stdin"); err != nil {
 		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
-	addr, caCert := startVault(t, r.prod)
-	args := []string{"sign", "--address", addr, "--ca-cert", caCert, "--auth-method", "userpass", "--auth-username", fakeUser,
-		"--role", "signer", "-n", "admin", "--ca", "team/infra", "--ca", "ssh_ca_nope", "--password-stdin"}
-	if _, _, err := runHome(t, r.home, fakePassword+"\n", args...); err == nil {
+	if _, _, err := runHome(t, r.home, fakePassword+"\n", "sign", "--vault", "prod", "--ca", "ssh_ca_nope",
+		"-n", "admin", "--password-stdin"); err == nil {
 		t.Fatal("sign with a missing CA error = nil, want exit code 1")
 	}
+	addr, caCert := startVault(t, r.prod)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "--address", addr, "--ca-cert", caCert,
+		"--auth-method", "userpass", "--auth-username", fakeUser, "--role", "signer", "-n", "admin",
+		"--ca", "team/infra", "--password-stdin"); err != nil {
+		t.Fatalf("one-off sign error = %v; stderr:\n%s", err, stderr)
+	}
 
-	known, err := knowncas.Load(knowncas.Path(r.home))
+	cfg, err := config.Load(config.Path(r.home))
 	if err != nil {
 		t.Fatal(err)
 	}
-	prodFP := ssh.FingerprintSHA256(r.prod.ca.PublicKey())
-	for _, c := range []struct{ vault, mount, want string }{
-		{"prod", "ssh_ca_management", prodFP},
-		{"dev", "ssh_ca_deploy", ssh.FingerprintSHA256(r.dev.ca.PublicKey())},
-		{addr, "team/infra", prodFP},
-	} {
-		if got, ok := known.Get(c.vault, c.mount); !ok || got != c.want {
-			t.Errorf("known CA %s/%s = %q, %t; want %q", c.vault, c.mount, got, ok, c.want)
+	want := map[string]map[string]string{
+		"prod": {"ssh_ca_management": ssh.FingerprintSHA256(r.prod.ca.PublicKey())},
+		"dev":  {"ssh_ca_deploy": ssh.FingerprintSHA256(r.dev.ca.PublicKey())},
+	}
+	if !slices.Equal(cfg.Names(), []string{"dev", "prod"}) {
+		t.Errorf("vaults = %q, want only dev and prod", cfg.Names())
+	}
+	for name, w := range want {
+		if got := cfg.Vaults[name].KnownCAs; !maps.Equal(got, w) {
+			t.Errorf("vault %s known_cas = %q, want %q", name, got, w)
 		}
 	}
-	if _, ok := known.Get(addr, "ssh_ca_nope"); ok {
-		t.Error("a CA that does not exist was recorded")
+}
+
+// setKnownCAs replaces the known_cas of vault in the config under home.
+func setKnownCAs(t *testing.T, home, vault string, known map[string]string) {
+	t.Helper()
+	path := config.Path(home)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cv := cfg.Vaults[vault]
+	cv.KnownCAs = known
+	cfg.Vaults[vault] = cv
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -494,13 +513,10 @@ func TestCurrent(t *testing.T) {
 		{name: "--force", args: []string{"--force"}, wantNew: true},
 		{name: "another principal", args: []string{"-n", "deploy"}, wantNew: true},
 		{name: "CA not recorded", wantNew: true, before: func(t *testing.T, home string) {
-			if err := os.Remove(knowncas.Path(home)); err != nil {
-				t.Fatal(err)
-			}
+			setKnownCAs(t, home, "prod", nil)
 		}},
 		{name: "CA recorded differs", wantNew: true, before: func(t *testing.T, home string) {
-			writeJSON(t, knowncas.Path(home), knowncas.File{Version: 1,
-				CAs: map[string]string{"prod/ssh_ca_management": "SHA256:another"}})
+			setKnownCAs(t, home, "prod", map[string]string{"ssh_ca_management": "SHA256:another"})
 		}},
 	}
 	for _, tc := range tests {
@@ -533,7 +549,7 @@ func TestCurrent(t *testing.T) {
 }
 
 // TestCurrentExpired checks a certificate stands until it expires, and not
-// after.
+// after, and that on a one-off vault, which records no CAs, it never does.
 func TestCurrentExpired(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -541,18 +557,22 @@ func TestCurrentExpired(t *testing.T) {
 	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
-	known, err := knowncas.Load(knowncas.Path(r.home))
+	cfg, err := config.Load(config.Path(r.home))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &signRun{known: known}
+	s := &signRun{}
 	tg := target{ca: "ssh_ca_management", principal: "admin", key: filepath.Join(r.home, ".ssh", "ssh_ca_management")}
-	v := vaultSettings{name: "prod"}
+	v := vaultSettings{name: "prod", knownCAs: cfg.Vaults["prod"].KnownCAs}
 	if _, why := s.current(tg, v, time.Now()); why != "" {
 		t.Errorf("current() now = %q, want it to stand", why)
 	}
 	if _, why := s.current(tg, v, time.Now().Add(2*time.Hour)); why != "the certificate has expired" {
 		t.Errorf("current() after an hour = %q, want it expired", why)
+	}
+	v.name = ""
+	if _, why := s.current(tg, v, time.Now()); why != "a one-off vault has no CAs recorded" {
+		t.Errorf("current() on a one-off vault = %q, want it never to stand", why)
 	}
 }
 

@@ -70,7 +70,7 @@ cash version              # print the version
 cash completion bash      # print a completion script
 ```
 
-`cash sign` does not sign again while a certificate has not expired. It skips that target without connecting, and still prints its key path. `--force` signs anyway.
+`cash sign` does not sign again while a certificate has not expired. It skips that target without connecting, and still prints its key path. `--force` signs anyway. A one-off vault given with `--address` always signs, because cash keeps no record of its CAs.
 
 A target is what cash signs for: a favourite, or a CA on a vault. An argument to `cash sign` is always a favourite. A name that is not one is an error listing your favourites, and is not tried as a CA. A CA is named by its mount path, exactly as Vault shows it, such as `ssh_ca_management`. `--vault` names the configured vault that the `--ca` targets are on.
 
@@ -183,7 +183,7 @@ cash save deploy --vault prod --address https://vault.example.org --auth-method 
      --jump bastion.example.org --role ssh_ca_deploy_role --ca ssh_ca_deploy
 ```
 
-Both lines give `prod` the same settings, so the second uses the vault the first saved. cash never changes a vault in the config, so a `--vault` that names one with other settings is an error. Without `--vault`, cash uses the vault that has the same settings, or adds one named after the favourite. `--role` is saved with the favourite rather than the vault, so a vault's own `role` setting does not count.
+Both lines give `prod` the same settings, so the second uses the vault the first saved. cash never changes a vault's settings, so a `--vault` that names one with other settings is an error. Without `--vault`, cash uses the vault that has the same settings, or adds one named after the favourite. `--role` is saved with the favourite rather than the vault, so a vault's own `role` setting does not count.
 
 Without `--auth-username` in the lines, cash asks for it at every sign. To save it with the vault, add `--auth-username` to every line.
 
@@ -274,7 +274,7 @@ Each vault setting also has a flag, listed under Configuration. `--principal`, `
 
 ## Configuration
 
-cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows, and creates the directory when it first needs it. `config.json` holds your vaults. `cash save` adds a vault to it when you give the vault as flags, and you can also write it by hand.
+cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows, and creates the directory when it first needs it. `config.json` holds your vaults. `cash save` adds a vault to it when you give the vault as flags, and you can also write it by hand. cash also writes `known_cas` into each vault it reaches (see Files cash writes).
 
 A vault, in lower case, is an entry in this file: one way of reaching one Vault server. For example, this config has the same Vault twice. One entry goes through the jump host, and the other is for when you are on site:
 
@@ -361,7 +361,7 @@ Only `name`, `vault` and `ca` are required. `cash save` records the role and pri
 |---|---|
 | Key pair | `<key_dir>/<name>` and `<name>.pub`, where `<name>` is the CA's mount path with each `/` as `_` |
 | Certificate | `<name>-cert.pub`, beside the key, where `ssh` loads it automatically |
-| CA fingerprints | `~/.cash/known_cas.json`, written by cash to tell a certificate from this vault's CA from one signed elsewhere |
+| CA fingerprints | `known_cas` in each vault in `~/.cash/config.json`, by mount path, to tell a certificate from this vault's CA from one signed elsewhere without connecting |
 
 For example, a CA at `team/infra` gives the key `~/.ssh/team_infra`, and the certificate `~/.ssh/team_infra-cert.pub`.
 

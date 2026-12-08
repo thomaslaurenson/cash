@@ -1,5 +1,5 @@
 // Package config reads cash's settings from ~/.cash/config.json: where key
-// pairs go, and the vaults a sign can use.
+// pairs go, and the vaults a sign can use with the CAs cash has reached on each.
 package config
 
 import (
@@ -64,6 +64,12 @@ type Vault struct {
 	// through it; empty, cash connects directly.
 	Jump    string `json:"jump,omitempty"`
 	JumpKey string `json:"jump_key,omitempty"`
+
+	// KnownCAs is the fingerprint of each CA cash has reached on this vault, by
+	// mount path. cash writes it, so that a certificate on disk can be matched
+	// to the CA that signed it without connecting. It is a record rather than a
+	// setting, so Matching leaves it out.
+	KnownCAs map[string]string `json:"known_cas,omitempty"`
 }
 
 // Dir returns cash's directory under home.
@@ -131,22 +137,29 @@ func Save(path string, c *Config) error {
 	return keys.WriteFiles(keys.File{Path: path, Data: append(data, '\n')})
 }
 
-// Matching returns the names of the vaults with the same settings as v, apart
-// from role, sorted.
+// Matching returns the names of the vaults with the same settings as v,
+// sorted.
 //
 // role is left out because a vault given by flags never has one: --role is
-// saved with the favourite instead, so it cannot tell two vaults apart.
+// saved with the favourite instead, so it cannot tell two vaults apart. So is
+// known_cas, which cash records rather than being told.
 func (c *Config) Matching(v Vault) []string {
-	v.Role = ""
 	var names []string
 	for _, name := range c.Names() {
-		w := c.Vaults[name]
-		w.Role = ""
-		if w == v {
+		if c.Vaults[name].sameSettings(v) {
 			names = append(names, name)
 		}
 	}
 	return names
+}
+
+// sameSettings reports whether v and w reach Vault and log in the same way:
+// every field but Role and KnownCAs (see Matching). A field added to Vault
+// must be added here too, which TestSameSettingsEveryField checks.
+func (v Vault) sameSettings(w Vault) bool {
+	return v.Address == w.Address && v.AuthMethod == w.AuthMethod && v.AuthPath == w.AuthPath &&
+		v.AuthUsername == w.AuthUsername && v.CACert == w.CACert && v.TLSServerName == w.TLSServerName &&
+		v.Jump == w.Jump && v.JumpKey == w.JumpKey
 }
 
 // Names returns the names of the vaults, sorted.

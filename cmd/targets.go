@@ -18,7 +18,6 @@ import (
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
-	"github.com/thomaslaurenson/cash/internal/knowncas"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
 
@@ -63,9 +62,6 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 	s.force = f.force
 	s.replace = f.replace
 	s.keyDir = expandHome(a.home, firstSet(f.keyDir, cfgKeyDir, filepath.Join(a.home, ".ssh")))
-	if s.known, err = knowncas.Load(knowncas.Path(a.home)); err != nil {
-		return nil, err
-	}
 
 	// The name is checked before anything else, so a bad one fails before any
 	// menu or password.
@@ -115,7 +111,7 @@ func (s *signRun) oneOff(f signFlags, args []string) error {
 // oneOffSave settles cash save on a vault given by flags, which is saved to
 // the config along with the favourite. The favourite goes on the vault --vault
 // names, else the one configured vault with the same settings, else a new
-// vault named after the favourite. A vault that exists is never changed, so
+// vault named after the favourite. A vault's settings are never changed, so
 // one with other settings under the name chosen is an error.
 func (s *signRun) oneOffSave(cfg *config.Config, f signFlags, progress io.Writer) error {
 	cv := overlay(config.Vault{}, f.vault)
@@ -133,7 +129,7 @@ func (s *signRun) oneOffSave(cfg *config.Config, f signFlags, progress io.Writer
 			return fmt.Errorf("--vault %w", err)
 		}
 		if _, ok := cfg.Vaults[name]; ok && !slices.Contains(matching, name) {
-			return fmt.Errorf("vault %q in the config has other settings, and cash never changes a vault: "+
+			return fmt.Errorf("vault %q in the config has other settings, and cash never changes them: "+
 				"pass the settings it has, or another --vault", name)
 		}
 	case len(matching) == 1:
@@ -417,6 +413,7 @@ func (s *signRun) settings(name string, cv config.Vault) vaultSettings {
 		role:          cv.Role,
 		jump:          cv.Jump,
 		jumpKey:       expandHome(s.home, cv.JumpKey),
+		knownCAs:      cv.KnownCAs,
 	}
 }
 
