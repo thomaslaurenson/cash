@@ -89,8 +89,10 @@ func NewRootCmd(home string, noColour bool, in *os.File, out, errw io.Writer) *c
 	root.SetErr(errw)
 	root.PersistentFlags().BoolVar(&a.debug, "debug", false, "write diagnostics to stderr")
 	f.register(root.Flags())
+	root.Flags().BoolVar(&f.all, "all", false, "sign every favourite")
 	_ = root.RegisterFlagCompletionFunc("vault", a.completeVaults)
 
+	root.AddCommand(a.newSaveCmd())
 	root.AddCommand(newVersionCmd())
 	return root
 }
@@ -164,7 +166,8 @@ func (f vaultFlags) anySet() bool {
 		f.tlsServerName != "" || f.keyPrefix != "" || f.jump != "" || f.jumpKey != ""
 }
 
-// signFlags are the bare invocation's flags.
+// signFlags are the bare invocation's flags, which cash save shares apart
+// from --all.
 type signFlags struct {
 	vault         vaultFlags
 	vaultName     string
@@ -175,7 +178,10 @@ type signFlags struct {
 	ttl           time.Duration
 	keyDir        string
 	passwordStdin bool
-	save          string
+
+	// save is the name cash save keeps the target as, and empty on the bare
+	// invocation.
+	save string
 
 	// minValidSet says whether --min-valid was given, since 0 is a value it
 	// can be given: it turns min_valid off for one run.
@@ -190,13 +196,11 @@ func (f *signFlags) register(fl *pflag.FlagSet) {
 	// instead of splitting one CA into two.
 	fl.StringArrayVar(&f.cas, "ca", nil, "CA to sign with, by its mount path, repeatable")
 	fl.StringVar(&f.vaultName, "vault", "", "configured vault the --ca targets are on")
-	fl.BoolVar(&f.all, "all", false, "sign every favourite")
 	fl.StringVarP(&f.principal, "principal", "n", "", "principal to sign for")
 	fl.StringVar(&f.role, "role", "", "role to sign with, where {mount} stands for the mount path")
 	fl.DurationVar(&f.ttl, "ttl", 0, "requested certificate lifetime, such as 8h")
 	fl.StringVar(&f.keyDir, "key-dir", "", "where key pairs and certificates are written")
 	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "read the password or token from stdin, one line per vault")
-	fl.StringVar(&f.save, "save", "", "save this run's target as a favourite with this name")
 	fl.DurationVar(&f.minValid, "min-valid", 0, "skip signing when the current certificate has at least this long left")
 	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has min_valid left")
 	fl.BoolVar(&f.replace, "replace", false, "replace a valid certificate signed by a different CA without asking")

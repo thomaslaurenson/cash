@@ -18,7 +18,7 @@ Why not use the Vault CLI? It can sign a key with `vault write <mount>/sign/<rol
 
 **cash is designed to do exactly what its arguments and config say.** It does not guess a value. It does not try one route to Vault and fall back to another. At a terminal it asks for anything it was not given. Without a terminal, a missing value is an error that names the flag to pass, so a script fails at once instead of hanging.
 
-cash is in development, and no release has been published yet. Signing works today with a config file and favourites, or with a vault given entirely by flags, directly or through a jump host. It is tested on Linux against Vault 2.2.2. At a terminal, cash asks for a favourite, vault, CA, role or principal it was not given, from menus. `--key`, `--new-key` and `--json` are designed but not built yet. Nor are the `init`, `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
+cash is in development, and no release has been published yet. Signing works today with a config file and favourites, or with a vault given entirely by flags, directly or through a jump host. It is tested on Linux against Vault 2.2.2. At a terminal, cash asks for a favourite, vault, CA, role or principal it was not given, from menus. `--key`, `--new-key` and `--json` are designed but not built yet. Nor are the `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
 
 ## Installation
 
@@ -62,11 +62,10 @@ cash mgmt                 # sign the favourite named "mgmt"
 cash mgmt deploy          # sign several favourites, logging in once per vault
 cash --all                # sign every favourite, logging in once per vault
 cash --vault prod --ca ssh_ca_management              # sign with a CA on a configured vault
-cash --vault prod --ca ssh_ca_management --save mgmt  # the same, saved as the favourite "mgmt"
 cash --address https://vault.example.org --method ldap --ca ssh_ca_management   # a one-off vault, no config
 
-cash init                 # create the config, or add a vault to it, by answering questions
-cash init --from team.json   # start from a team template instead
+cash save mgmt --vault prod --ca ssh_ca_management    # sign, then save the target as the favourite "mgmt"
+cash save mgmt --address https://vault.example.org --method ldap --ca ssh_ca_management   # the same, saving the vault too
 cash ls                   # list local certificates and the time they have left
 cash ls --short           # certificate names only
 cash cas                  # list what each vault offers (logs in)
@@ -123,19 +122,28 @@ The key file takes the CA's mount path as its name, and the certificate is writt
 
 ### Every day, with a config file
 
-Set up each vault once in `~/.cash/config.json` (see Configuration below). Then save the first sign as a favourite with `--save`:
+Save a vault and a favourite on it with one `cash save` line. It signs as `cash` does. Then it saves `--address` and the vault flags as the vault `prod` in `~/.cash/config.json`, and the CA, role and principal as the favourite `mgmt`:
 
 ```console
-$ cash --vault prod --ca ssh_ca_management --save mgmt
+$ cash save mgmt --vault prod --address https://vault.example.org \
+       --method ldap --username jdoe --jump bastion \
+       --role ssh_ca_management_role --ca ssh_ca_management
 [*] Connecting to vault.example.org via bastion
 [?] Password for jdoe:
 [?] Select a principal: admin
 [+] Signed ssh_ca_management for admin, valid until 2026-12-02 06:14
+[+] Saved vault prod
 [+] Saved favourite mgmt
 /home/jdoe/.ssh/ssh_ca_management
 ```
 
-After that, the daily run is one word:
+A favourite on a vault already in the config needs only the vault's name:
+
+```sh
+cash save deploy --vault prod --ca ssh_ca_deploy
+```
+
+Nothing is saved unless the sign succeeds. After that, the daily run is one word:
 
 ```sh
 cash mgmt
@@ -170,9 +178,24 @@ ssh_ca_deploy      deploy      expired
 
 With one vault configured, you can leave out `--vault` at a terminal, and cash says which vault it used. A script always names it.
 
+### Share a setup
+
+A team shares its vaults and favourites as `cash save` lines in its own docs, and each person runs them once. Leave out what is personal. cash asks for the username when `--username` is not given, and ssh config supplies the user and key for the jump host:
+
+```sh
+cash save mgmt --vault prod --address https://vault.example.org --method ldap \
+     --jump bastion.example.org --role ssh_ca_management_role --ca ssh_ca_management
+cash save deploy --vault prod --address https://vault.example.org --method ldap \
+     --jump bastion.example.org --role ssh_ca_deploy_role --ca ssh_ca_deploy
+```
+
+Both lines give `prod` the same settings, so the second uses the vault the first saved. cash never changes a vault in the config, so a `--vault` that names one with other settings is an error. Without `--vault`, cash uses the vault that has the same settings, or adds one named after the favourite. `--role` is saved with the favourite rather than the vault, so a vault's own `role` setting does not count.
+
+Without `--username` in the lines, cash asks for it at every sign. To save it with the vault, add `--username` to every line.
+
 ### Without a config file
 
-`--address` defines a one-off vault, and the other flags fill in what the config would. The flags match the config keys, so `--tls-server-name` sets `tls_server_name`. Favourites need a configured vault, and so do `--vault`, `--all` and `--save`. With `--address` they are errors.
+`--address` defines a one-off vault, and the other flags fill in what the config would. The flags match the config keys, so `--tls-server-name` sets `tls_server_name`. Favourites need a configured vault, and so do `--vault` and `--all`, so on a plain `cash` run they are errors with `--address`. `cash save` keeps the vault in the config instead (see Share a setup).
 
 ```sh
 cash --address https://vault.example.org \
@@ -254,7 +277,7 @@ With several targets, a failure on one does not stop the others. The targets tha
 
 ### Flags
 
-These go on the bare invocation, which signs:
+These go on the bare invocation, which signs, and on `cash save`, apart from `--all`:
 
 | Flag | Description | Default |
 |---|---|---|
@@ -268,22 +291,20 @@ These go on the bare invocation, which signs:
 | `--force` | Sign even when the current certificate has `min_valid` left | `false` |
 | `--replace` | Replace a valid certificate signed by a different CA without asking | `false` |
 | `--all` | Sign every favourite | `false` |
-| `--save` | Save this run's target as a favourite with this name | |
 | `--password-stdin` | Read the password or token from stdin, one line per vault | `false` |
 | `--json` | Print the result as JSON | `false` |
 
-Each vault setting also has a flag, listed under Configuration. `--principal`, `--role` and `--ttl` apply to every target in a run. `--key` and `--save` need exactly one target.
+Each vault setting also has a flag, listed under Configuration. `--principal`, `--role` and `--ttl` apply to every target in a run. `--key` needs exactly one target, and `cash save` signs exactly one.
 
 | Command | Flag | Description |
 |---|---|---|
-| `init` | `--from` | Copy a template file instead of asking for each setting |
 | `ls` | `--short`, `-s` | Print certificate names only |
 | `cas` | `--short`, `-s` | Print CA names only |
 | all | `--debug` | Write diagnostics to stderr |
 
 ## Configuration
 
-cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows, and creates the directory when it first needs it. `config.json` holds your vaults. You can write it with `cash init`, by hand, or from a team template with `cash init --from`.
+cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows, and creates the directory when it first needs it. `config.json` holds your vaults. `cash save` adds a vault to it when you give the vault as flags, and you can also write it by hand.
 
 A vault, in lower case, is an entry in this file: one way of reaching one Vault server. For example, this config has the same Vault twice. One entry goes through the jump host, and the other is for when you are on site:
 
@@ -329,8 +350,6 @@ Each setting has a key in the config and a flag that overrides it for one run. `
 
 An unknown key is an error that names it, so a typo is caught. So is a `version` other than 1. A leading `~` in a path is your home directory, on Windows too.
 
-A team template is a config with the personal parts left out: no `username`, and a `jump` that names no user. `cash init --from` copies it and asks for the rest, so one file suits everyone.
-
 ### When the jump host cannot resolve Vault
 
 cash always connects to the host in `address`, and through a jump host it is the jump host that looks the name up. If it cannot, as with split DNS, give the address as an IP that the jump host can reach. Then put the name on Vault's certificate in `tls_server_name`. Progress lines still show the name:
@@ -349,7 +368,7 @@ As flags, that is `--address https://10.0.0.10 --tls-server-name vault.example.o
 
 ### Favourites
 
-`--save <name>` writes a favourite to `favourites.json`, which you can also edit by hand:
+`cash save <name>` writes a favourite to `favourites.json`, which you can also edit by hand:
 
 ```json
 {
@@ -366,7 +385,7 @@ As flags, that is `--address https://10.0.0.10 --tls-server-name vault.example.o
 }
 ```
 
-Only `name`, `vault` and `ca` are required. `--save` records the role and principal the sign used, so the favourite signs without asking Vault for them again.
+Only `name`, `vault` and `ca` are required. `cash save` records the role and principal the sign used, so the favourite signs without asking Vault for them again.
 
 ### Files cash writes
 
