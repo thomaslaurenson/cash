@@ -158,3 +158,74 @@ func TestLoad(t *testing.T) {
 		t.Errorf("Load() error = %v, want it to name the file", err)
 	}
 }
+
+func TestSave(t *testing.T) {
+	t.Parallel()
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Vaults["dev"] = Vault{Address: "https://dev.example.org", Method: MethodUserpass}
+	path := Path(t.TempDir())
+	if err := Save(path, c); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+
+	again, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() after Save error = %v", err)
+	}
+	if again.KeyDir != "~/.ssh" {
+		t.Errorf("key_dir after Save = %q, want it kept", again.KeyDir)
+	}
+	if want := []string{"dev", "prod", "prod-local", "prod-onsite"}; !slices.Equal(again.Names(), want) {
+		t.Errorf("vaults after Save = %q, want %q", again.Names(), want)
+	}
+	if again.Vaults["prod"] != c.Vaults["prod"] {
+		t.Errorf("prod after Save = %+v, want %+v", again.Vaults["prod"], c.Vaults["prod"])
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("config file mode = %v, want 0600", perm)
+	}
+}
+
+func TestMatching(t *testing.T) {
+	t.Parallel()
+	c, err := Parse([]byte(example))
+	if err != nil {
+		t.Fatal(err)
+	}
+	onsite := Vault{Address: "https://vault.example.org", Method: MethodLDAP, Username: "jdoe"}
+	tests := []struct {
+		name  string
+		v     Vault
+		extra map[string]Vault
+		want  []string
+	}{
+		{name: "same apart from role", v: onsite, want: []string{"prod-onsite"}},
+		{name: "another route", v: Vault{Address: "https://vault.example.org", Method: MethodLDAP,
+			Username: "jdoe", Jump: "bastion"}},
+		{name: "no username", v: Vault{Address: "https://vault.example.org", Method: MethodLDAP}},
+		{name: "two the same", v: onsite, extra: map[string]Vault{"again": onsite},
+			want: []string{"again", "prod-onsite"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cc := &Config{Vaults: map[string]Vault{}}
+			for name, v := range c.Vaults {
+				cc.Vaults[name] = v
+			}
+			for name, v := range tc.extra {
+				cc.Vaults[name] = v
+			}
+			if got := cc.Matching(tc.v); !slices.Equal(got, tc.want) {
+				t.Errorf("Matching(%+v) = %q, want %q", tc.v, got, tc.want)
+			}
+		})
+	}
+}

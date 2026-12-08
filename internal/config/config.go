@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/thomaslaurenson/cash/internal/keys"
 )
 
 // Version is the schema version of the config file.
@@ -125,6 +127,38 @@ func Parse(data []byte) (*Config, error) {
 		}
 	}
 	return &c, nil
+}
+
+// Save writes c to path, making its directory when there is none. The file is
+// replaced whole, so a reader never sees half of it.
+func Save(path string, c *Config) error {
+	c.Version = Version
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
+	}
+	return keys.WriteFiles(keys.File{Path: path, Data: append(data, '\n')})
+}
+
+// Matching returns the names of the vaults with the same settings as v, apart
+// from role, sorted.
+//
+// role is left out because a vault given by flags never has one: --role is
+// saved with the favourite instead, so it cannot tell two vaults apart.
+func (c *Config) Matching(v Vault) []string {
+	v.Role = ""
+	var names []string
+	for _, name := range c.Names() {
+		w := c.Vaults[name]
+		w.Role = ""
+		if w == v {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // MinValidDuration returns min_valid as a duration, or zero when it is not
