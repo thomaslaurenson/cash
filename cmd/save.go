@@ -6,7 +6,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// newSaveCmd builds save, which signs one target as the bare invocation does,
+// newSaveCmd builds save, which signs one target as cash sign does,
 // then saves it as a favourite. A vault given by flags is saved too.
 func (a *App) newSaveCmd() *cobra.Command {
 	var f signFlags
@@ -24,7 +24,6 @@ func (a *App) newSaveCmd() *cobra.Command {
 			if err := noEmptyFlags(cmd.Flags()); err != nil {
 				return err
 			}
-			f.minValidSet = cmd.Flags().Changed("min-valid")
 			f.save = args[0]
 			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, nil, reservedNames(cmd.Root()))
 		},

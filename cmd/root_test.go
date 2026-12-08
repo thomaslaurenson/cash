@@ -90,7 +90,7 @@ func TestRootHelp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run(--help) error = %v", err)
 	}
-	for _, want := range []string{"cash [favourite...]", "version", "completion", "--debug"} {
+	for _, want := range []string{"sign", "save", "version", "completion", "--debug"} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("help = %q, want it to mention %q", stdout, want)
 		}
@@ -336,11 +336,19 @@ func fill(args []string, addr, caCert, keyDir string) []string {
 	return out
 }
 
+// signCmd puts sign in front of args, unless they already run cash save.
+func signCmd(args []string) []string {
+	if len(args) > 0 && args[0] == "save" {
+		return args
+	}
+	return append([]string{"sign"}, args...)
+}
+
 // signArgs is a sign as the fake's user, with the password piped, to which a
 // test adds the CAs and the flags it is about.
 func signArgs(extra ...string) []string {
 	return append([]string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "KEYS",
-		"--method", "userpass", "--username", fakeUser, "--password-stdin"}, extra...)
+		"--auth-method", "userpass", "--auth-username", fakeUser, "--password-stdin"}, extra...)
 }
 
 // readCert reads and parses the certificate for the key at key.
@@ -389,11 +397,6 @@ func TestSign(t *testing.T) {
 			wantRequest: "POST ssh_ca_management/sign/signer", wantLogins: 1, wantRevoked: true,
 		},
 		{
-			name:     "key prefix",
-			args:     signArgs("--role", "signer", "-n", "admin", "--key-prefix", "prod_", "--ca", "ssh_ca_management"),
-			wantKeys: []string{"keys/prod_ssh_ca_management"}, wantLogins: 1, wantRevoked: true,
-		},
-		{
 			name:        "mount path with a slash",
 			args:        signArgs("--role", "signer", "-n", "admin", "--ca", "team/infra"),
 			wantKeys:    []string{"keys/team_infra"},
@@ -425,14 +428,14 @@ func TestSign(t *testing.T) {
 		{
 			name: "key directory under home",
 			args: []string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "~/certs",
-				"--method", "userpass", "--username", fakeUser, "--password-stdin", "--role", "signer", "-n", "admin",
+				"--auth-method", "userpass", "--auth-username", fakeUser, "--password-stdin", "--role", "signer", "-n", "admin",
 				"--ca", "ssh_ca_management"},
 			wantKeys: []string{"certs/ssh_ca_management"}, wantLogins: 1, wantRevoked: true,
 		},
 		{
 			name: "default key directory",
 			args: []string{"--address", "VAULT", "--ca-cert", "CAFILE",
-				"--method", "userpass", "--username", fakeUser, "--password-stdin", "--role", "signer", "-n", "admin",
+				"--auth-method", "userpass", "--auth-username", fakeUser, "--password-stdin", "--role", "signer", "-n", "admin",
 				"--ca", "ssh_ca_management"},
 			wantKeys: []string{".ssh/ssh_ca_management"}, wantLogins: 1, wantRevoked: true,
 		},
@@ -445,7 +448,7 @@ func TestSign(t *testing.T) {
 		{
 			// A token the user supplied is used as it is, and never revoked.
 			name: "token piped",
-			args: []string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "KEYS", "--method", "token",
+			args: []string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "KEYS", "--auth-method", "token",
 				"--password-stdin", "--role", "signer", "-n", "admin", "--ca", "ssh_ca_management"},
 			input:    fakeSupplied + "\n",
 			wantKeys: []string{"keys/ssh_ca_management"}, wantLogins: 0, wantRevoked: false,
@@ -463,7 +466,7 @@ func TestSign(t *testing.T) {
 				input = fakePassword + "\n"
 			}
 
-			stdout, stderr, err := runHome(t, home, input, fill(tc.args, addr, ca, keyDir)...)
+			stdout, stderr, err := runHome(t, home, input, signCmd(fill(tc.args, addr, ca, keyDir))...)
 			if err != nil {
 				t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 			}
@@ -561,7 +564,7 @@ func TestSignSomeFail(t *testing.T) {
 			addr, ca := startVault(t, f)
 			keyDir := t.TempDir()
 
-			stdout, stderr, err := runWith(t, fakePassword+"\n", fill(tc.args, addr, ca, keyDir)...)
+			stdout, stderr, err := runWith(t, fakePassword+"\n", signCmd(fill(tc.args, addr, ca, keyDir))...)
 			var ec *ExitCodeError
 			if !errors.As(err, &ec) || ec.Code != 1 {
 				t.Fatalf("sign error = %v, want exit code 1; stderr:\n%s", err, stderr)
@@ -597,40 +600,40 @@ func TestSignSomeFail(t *testing.T) {
 // before connecting to anything.
 func TestSignRejects(t *testing.T) {
 	t.Parallel()
-	ready := []string{"--address", "VAULT", "--method", "token", "--password-stdin", "--role", "signer", "-n", "admin"}
+	ready := []string{"--address", "VAULT", "--auth-method", "token", "--password-stdin", "--role", "signer", "-n", "admin"}
 	tests := []struct {
 		name string
 		args []string
 		want string
 	}{
-		{name: "no address", args: []string{"--method", "token", "--ca", "ssh_ca_management"}, want: "--address"},
+		{name: "no address", args: []string{"--auth-method", "token", "--ca", "ssh_ca_management"}, want: "--address"},
 		{name: "favourite without a vault", args: []string{"mgmt"}, want: "--address"},
 		{name: "favourite with a one-off vault", args: append(slices.Clone(ready), "mgmt"), want: `"mgmt"`},
-		{name: "no method", args: []string{"--address", "VAULT", "--ca", "ssh_ca_management"}, want: "--method"},
-		{name: "unknown method", args: []string{"--address", "VAULT", "--method", "oidc", "--ca", "ssh_ca_management"},
-			want: "--method"},
+		{name: "no method", args: []string{"--address", "VAULT", "--ca", "ssh_ca_management"}, want: "--auth-method"},
+		{name: "unknown method", args: []string{"--address", "VAULT", "--auth-method", "oidc", "--ca", "ssh_ca_management"},
+			want: "--auth-method"},
 		{name: "jump key without a jump host", args: append(slices.Clone(ready), "--jump-key", "~/.ssh/jump", "--ca", "x"),
 			want: "--jump"},
 		{name: "no CA", args: ready, want: "--ca"},
-		{name: "no role", args: []string{"--address", "VAULT", "--method", "token", "--password-stdin",
+		{name: "no role", args: []string{"--address", "VAULT", "--auth-method", "token", "--password-stdin",
 			"-n", "admin", "--ca", "x"}, want: "--role"},
-		{name: "no principal", args: []string{"--address", "VAULT", "--method", "token", "--password-stdin",
+		{name: "no principal", args: []string{"--address", "VAULT", "--auth-method", "token", "--password-stdin",
 			"--role", "signer", "--ca", "x"}, want: "--principal"},
 		{name: "negative ttl", args: append(slices.Clone(ready), "--ttl", "-1h", "--ca", "x"), want: "--ttl"},
 		// Vault reads a comma as separating principals, and a certificate is
 		// signed for one.
-		{name: "two principals", args: []string{"--address", "VAULT", "--method", "token", "--password-stdin",
+		{name: "two principals", args: []string{"--address", "VAULT", "--auth-method", "token", "--password-stdin",
 			"--role", "signer", "-n", "admin,deploy", "--ca", "x"}, want: `--principal "admin,deploy"`},
 		{name: "CA climbing out", args: append(slices.Clone(ready), "--ca", "../x"), want: `"../x"`},
 		{name: "CA with an empty segment", args: append(slices.Clone(ready), "--ca", "a//b"), want: `"a//b"`},
 		{name: "CA with a trailing slash", args: append(slices.Clone(ready), "--ca", "ssh_ca_management/"),
 			want: `"ssh_ca_management/"`},
 		{name: "CA with a backslash", args: append(slices.Clone(ready), "--ca", `a\b`), want: `"a\\b"`},
-		{name: "no username without a terminal", args: []string{"--address", "VAULT", "--method", "ldap",
-			"--password-stdin", "--role", "signer", "-n", "admin", "--ca", "x"}, want: "--username"},
-		{name: "no password without a terminal", args: []string{"--address", "VAULT", "--method", "ldap",
-			"--username", fakeUser, "--role", "signer", "-n", "admin", "--ca", "x"}, want: "--password-stdin"},
-		{name: "no token without a terminal", args: []string{"--address", "VAULT", "--method", "token",
+		{name: "no username without a terminal", args: []string{"--address", "VAULT", "--auth-method", "ldap",
+			"--password-stdin", "--role", "signer", "-n", "admin", "--ca", "x"}, want: "--auth-username"},
+		{name: "no password without a terminal", args: []string{"--address", "VAULT", "--auth-method", "ldap",
+			"--auth-username", fakeUser, "--role", "signer", "-n", "admin", "--ca", "x"}, want: "--password-stdin"},
+		{name: "no token without a terminal", args: []string{"--address", "VAULT", "--auth-method", "token",
 			"--role", "signer", "-n", "admin", "--ca", "x"}, want: "--password-stdin"},
 	}
 	for _, tc := range tests {
@@ -639,7 +642,7 @@ func TestSignRejects(t *testing.T) {
 			f := newFakeVault(t)
 			addr, _ := startVault(t, f)
 
-			stdout, _, err := runWith(t, "secret\n", fill(tc.args, addr, "", "")...)
+			stdout, _, err := runWith(t, "secret\n", signCmd(fill(tc.args, addr, "", ""))...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to name %s", tc.args, err, tc.want)
 			}
@@ -679,7 +682,7 @@ func TestSignVaultRefuses(t *testing.T) {
 			keyDir := t.TempDir()
 
 			args := signArgs(append(slices.Clone(tc.extra), "--role", "signer", "-n", "admin", "--ca", "ssh_ca_management")...)
-			stdout, _, err := runWith(t, tc.password+"\n", fill(args, addr, ca, keyDir)...)
+			stdout, _, err := runWith(t, tc.password+"\n", signCmd(fill(args, addr, ca, keyDir))...)
 			if err == nil {
 				t.Fatal("sign error = nil, want the refusal")
 			}
@@ -719,7 +722,7 @@ func TestSignDebug(t *testing.T) {
 				args = append(args, "--debug")
 			}
 
-			_, stderr, err := runWith(t, fakePassword+"\n", fill(args, addr, ca, t.TempDir())...)
+			_, stderr, err := runWith(t, fakePassword+"\n", signCmd(fill(args, addr, ca, t.TempDir()))...)
 			if err != nil {
 				t.Fatalf("sign error = %v", err)
 			}

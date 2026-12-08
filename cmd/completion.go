@@ -12,9 +12,8 @@ import (
 	"github.com/thomaslaurenson/cash/internal/favourites"
 )
 
-// completeFavourites completes the bare arguments, which are favourite names,
-// offered alongside the subcommand names cobra lists for the first one. A
-// favourite already given is not offered again.
+// completeFavourites completes cash sign's arguments, which are favourite
+// names. A favourite already given is not offered again.
 //
 // It reports ShellCompDirectiveNoFileComp even with nothing to offer, because
 // leaving the directive at its default makes the shell fall back to filenames,

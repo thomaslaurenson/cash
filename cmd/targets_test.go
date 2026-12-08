@@ -16,7 +16,6 @@ import (
 
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
-	"github.com/thomaslaurenson/cash/internal/knowncas"
 )
 
 const devPassword = "dev horse"
@@ -36,7 +35,7 @@ func newRig(t *testing.T) *rig {
 	r.dev.password = devPassword
 	entry := func(f *fakeVault) map[string]any {
 		addr, caCert := startVault(t, f)
-		return map[string]any{"address": addr, "ca_cert": caCert, "method": "userpass", "username": fakeUser}
+		return map[string]any{"address": addr, "ca_cert": caCert, "auth_method": "userpass", "auth_username": fakeUser}
 	}
 	r.vaults = map[string]map[string]any{"prod": entry(r.prod), "dev": entry(r.dev)}
 	r.vaults["prod"]["role"] = "{mount}_role"
@@ -120,12 +119,6 @@ func TestSignConfigured(t *testing.T) {
 			wantKeys: []string{".ssh/ssh_ca_deploy", ".ssh/ssh_ca_management"},
 		},
 		{
-			name: "every favourite",
-			favs: []favourites.Favourite{favMgmt, favDeploy}, args: []string{"--all"},
-			input:    fakePassword + "\n" + devPassword,
-			wantKeys: []string{".ssh/ssh_ca_management", ".ssh/ssh_ca_deploy"},
-		},
-		{
 			// The favourite is on dev, which therefore takes the first line.
 			name: "favourite and CAs, in that order",
 			favs: []favourites.Favourite{favDeploy}, input: devPassword + "\n" + fakePassword,
@@ -150,8 +143,8 @@ func TestSignConfigured(t *testing.T) {
 		},
 		{
 			name: "vault flag for one run",
-			favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--key-prefix", "prod_"}, input: fakePassword,
-			wantKeys: []string{".ssh/prod_ssh_ca_management"},
+			favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--auth-path", "corp"}, input: fakePassword,
+			wantKeys: []string{".ssh/ssh_ca_management"}, wantProd: []string{"POST auth/corp/login/" + fakeUser},
 		},
 	}
 	for _, tc := range tests {
@@ -160,7 +153,7 @@ func TestSignConfigured(t *testing.T) {
 			r := newRig(t)
 			r.write(t, tc.extra, tc.favs...)
 
-			args := append(slices.Clone(tc.args), "--password-stdin")
+			args := append(signCmd(tc.args), "--password-stdin")
 			stdout, stderr, err := runHome(t, r.home, tc.input+"\n", args...)
 			if err != nil {
 				t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
@@ -213,9 +206,6 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "unknown favourite", favs: []favourites.Favourite{favMgmt, favDeploy}, args: []string{"web"},
 			want: `no favourite "web": the favourites are mgmt, deploy`},
 		{name: "no favourites saved", args: []string{"web"}, want: "none are saved"},
-		{name: "all with a favourite", favs: []favourites.Favourite{favMgmt}, args: []string{"--all", "mgmt"},
-			want: "--all takes no other targets"},
-		{name: "all with nothing saved", args: []string{"--all"}, want: "no favourites are saved"},
 		{name: "unknown vault", args: []string{"--vault", "test", "--ca", "x"},
 			want: `no vault "test" in the config: the vaults are dev, prod`},
 		{name: "CA without a vault", args: []string{"--ca", "x"}, want: "pass --vault"},
@@ -225,7 +215,7 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "vault without a CA beside a favourite", favs: []favourites.Favourite{favMgmt},
 			args: []string{"mgmt", "--vault", "prod"}, want: "pass --ca"},
 		{name: "vault flags across two vaults", favs: []favourites.Favourite{favMgmt, favDeploy},
-			args: []string{"--all", "--jump", "bastion"}, want: "these targets are on prod, dev"},
+			args: []string{"mgmt", "deploy", "--jump", "bastion"}, want: "these targets are on prod, dev"},
 		{name: "favourite on a vault not configured",
 			favs: []favourites.Favourite{{Name: "old", Vault: "staging", CA: "x"}}, args: []string{"old"},
 			want: `favourite "old": no vault "staging"`},
@@ -249,9 +239,9 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "empty flag", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--jump", ""},
 			want: "--jump is empty"},
 		{name: "no username for the vault", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt"},
-			broken: "username", want: `set username for vault "prod"`},
+			broken: "auth_username", want: `set auth_username for vault "prod"`},
 		{name: "config with an unknown key", args: []string{"mgmt"}, broken: "key", want: `unknown key "rol"`},
-		{name: "nothing named", args: nil, want: "name a favourite, or pass --ca or --all"},
+		{name: "nothing named", args: nil, want: "name a favourite, or pass --ca"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,14 +251,14 @@ func TestSignConfiguredRejects(t *testing.T) {
 				delete(r.vaults, "dev")
 			}
 			switch tc.broken {
-			case "username":
-				delete(r.vaults["prod"], "username")
+			case "auth_username":
+				delete(r.vaults["prod"], "auth_username")
 			case "key":
 				r.vaults["prod"]["rol"] = "x"
 			}
 			r.write(t, nil, tc.favs...)
 
-			args := append(slices.Clone(tc.args), "--password-stdin", "-n", "admin")
+			args := append(signCmd(tc.args), "--password-stdin", "-n", "admin")
 			stdout, _, err := runHome(t, r.home, fakePassword+"\n", args...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to say %q", tc.args, err, tc.want)
@@ -295,7 +285,6 @@ func TestSignOneOffRejects(t *testing.T) {
 		want string
 	}{
 		{name: "vault", args: []string{"--vault", "prod", "--ca", "x"}, want: "--vault"},
-		{name: "all", args: []string{"--all"}, want: "--all"},
 		{name: "no config and no address", args: []string{"--ca", "x"}, want: "pass --address"},
 	}
 	for _, tc := range tests {
@@ -303,9 +292,9 @@ func TestSignOneOffRejects(t *testing.T) {
 			t.Parallel()
 			args := tc.args
 			if tc.name != "no config and no address" {
-				args = append([]string{"--address", "https://vault.example.org", "--method", "token"}, args...)
+				args = append([]string{"--address", "https://vault.example.org", "--auth-method", "token"}, args...)
 			}
-			_, _, err := runWith(t, "", args...)
+			_, _, err := runWith(t, "", signCmd(args)...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to name %s", args, err, tc.want)
 			}
@@ -322,7 +311,7 @@ func TestSignSeveralVaultsOneFails(t *testing.T) {
 	r.dev.healthStatus = http.StatusServiceUnavailable
 	r.write(t, nil, favMgmt, favDeploy)
 
-	stdout, stderr, err := runHome(t, r.home, devPassword+"\n"+fakePassword+"\n", "deploy", "mgmt", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, devPassword+"\n"+fakePassword+"\n", "sign", "deploy", "mgmt", "--password-stdin")
 	var ec *ExitCodeError
 	if !errors.As(err, &ec) || ec.Code != 1 {
 		t.Fatalf("sign error = %v, want exit code 1; stderr:\n%s", err, stderr)
@@ -360,7 +349,7 @@ func TestSave(t *testing.T) {
 		t.Errorf("saved %+v, %t; want %+v", got, ok, want)
 	}
 
-	stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--password-stdin")
 	if err != nil || strings.TrimSpace(stdout) != filepath.Join(r.home, ".ssh", "ssh_ca_management") {
 		t.Errorf("sign mgmt = %q, %v; stderr:\n%s", stdout, err, stderr)
 	}
@@ -436,7 +425,7 @@ func TestCompleteConfigured(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stdout, _, err := runHome(t, r.home, "", append([]string{"__complete"}, tc.args...)...)
+			stdout, _, err := runHome(t, r.home, "", append([]string{"__complete", "sign"}, tc.args...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -455,44 +444,64 @@ func TestCompleteConfigured(t *testing.T) {
 	}
 }
 
-// TestKnownCAs checks each CA a run reaches is recorded by vault and mount, a
-// one-off vault by its address, and a CA that does not exist is not.
+// TestKnownCAs checks each CA a run reaches is recorded in its vault's
+// known_cas in the config, and that neither a CA that does not exist nor one
+// reached on a one-off vault is.
 func TestKnownCAs(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.write(t, nil, favMgmt, favDeploy)
-	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "--all", "--password-stdin"); err != nil {
-		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "sign", "mgmt", "deploy", "--password-stdin"); err != nil {
+		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
-	addr, caCert := startVault(t, r.prod)
-	args := []string{"--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
-		"--role", "signer", "-n", "admin", "--ca", "team/infra", "--ca", "ssh_ca_nope", "--password-stdin"}
-	if _, _, err := runHome(t, r.home, fakePassword+"\n", args...); err == nil {
+	if _, _, err := runHome(t, r.home, fakePassword+"\n", "sign", "--vault", "prod", "--ca", "ssh_ca_nope",
+		"-n", "admin", "--password-stdin"); err == nil {
 		t.Fatal("sign with a missing CA error = nil, want exit code 1")
 	}
+	addr, caCert := startVault(t, r.prod)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "--address", addr, "--ca-cert", caCert,
+		"--auth-method", "userpass", "--auth-username", fakeUser, "--role", "signer", "-n", "admin",
+		"--ca", "team/infra", "--password-stdin"); err != nil {
+		t.Fatalf("one-off sign error = %v; stderr:\n%s", err, stderr)
+	}
 
-	known, err := knowncas.Load(knowncas.Path(r.home))
+	cfg, err := config.Load(config.Path(r.home))
 	if err != nil {
 		t.Fatal(err)
 	}
-	prodFP := ssh.FingerprintSHA256(r.prod.ca.PublicKey())
-	for _, c := range []struct{ vault, mount, want string }{
-		{"prod", "ssh_ca_management", prodFP},
-		{"dev", "ssh_ca_deploy", ssh.FingerprintSHA256(r.dev.ca.PublicKey())},
-		{addr, "team/infra", prodFP},
-	} {
-		if got, ok := known.Get(c.vault, c.mount); !ok || got != c.want {
-			t.Errorf("known CA %s/%s = %q, %t; want %q", c.vault, c.mount, got, ok, c.want)
-		}
+	want := map[string]map[string]string{
+		"prod": {"ssh_ca_management": ssh.FingerprintSHA256(r.prod.ca.PublicKey())},
+		"dev":  {"ssh_ca_deploy": ssh.FingerprintSHA256(r.dev.ca.PublicKey())},
 	}
-	if _, ok := known.Get(addr, "ssh_ca_nope"); ok {
-		t.Error("a CA that does not exist was recorded")
+	if !slices.Equal(cfg.Names(), []string{"dev", "prod"}) {
+		t.Errorf("vaults = %q, want only dev and prod", cfg.Names())
+	}
+	for name, w := range want {
+		if got := cfg.Vaults[name].KnownCAs; !maps.Equal(got, w) {
+			t.Errorf("vault %s known_cas = %q, want %q", name, got, w)
+		}
 	}
 }
 
-// TestMinValid checks a certificate with min_valid left is skipped without
+// setKnownCAs replaces the known_cas of vault in the config under home.
+func setKnownCAs(t *testing.T, home, vault string, known map[string]string) {
+	t.Helper()
+	path := config.Path(home)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cv := cfg.Vaults[vault]
+	cv.KnownCAs = known
+	cfg.Vaults[vault] = cv
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCurrent checks a certificate that has not expired is skipped without
 // connecting, and each thing that makes it sign again.
-func TestMinValid(t *testing.T) {
+func TestCurrent(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name    string
@@ -502,25 +511,20 @@ func TestMinValid(t *testing.T) {
 	}{
 		{name: "current, skipped"},
 		{name: "--force", args: []string{"--force"}, wantNew: true},
-		{name: "--min-valid 0", args: []string{"--min-valid", "0"}, wantNew: true},
-		{name: "--min-valid above what is left", args: []string{"--min-valid", "2h"}, wantNew: true},
 		{name: "another principal", args: []string{"-n", "deploy"}, wantNew: true},
 		{name: "CA not recorded", wantNew: true, before: func(t *testing.T, home string) {
-			if err := os.Remove(knowncas.Path(home)); err != nil {
-				t.Fatal(err)
-			}
+			setKnownCAs(t, home, "prod", nil)
 		}},
 		{name: "CA recorded differs", wantNew: true, before: func(t *testing.T, home string) {
-			writeJSON(t, knowncas.Path(home), knowncas.File{Version: 1,
-				CAs: map[string]string{"prod/ssh_ca_management": "SHA256:another"}})
+			setKnownCAs(t, home, "prod", map[string]string{"ssh_ca_management": "SHA256:another"})
 		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
-			r.write(t, map[string]any{"min_valid": "30m"}, favMgmt)
-			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+			r.write(t, nil, favMgmt)
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 			}
 			if tc.before != nil {
@@ -528,7 +532,7 @@ func TestMinValid(t *testing.T) {
 			}
 			before, _, _ := r.prod.seen()
 
-			args := append([]string{"mgmt", "--password-stdin"}, tc.args...)
+			args := append([]string{"sign", "mgmt", "--password-stdin"}, tc.args...)
 			stdout, stderr, err := runHome(t, r.home, fakePassword+"\n", args...)
 			if err != nil {
 				t.Fatalf("second sign error = %v; stderr:\n%s", err, stderr)
@@ -544,18 +548,46 @@ func TestMinValid(t *testing.T) {
 	}
 }
 
-// TestMinValidTakesTheLine checks a vault that needs no login still takes its
-// line of stdin, so the next vault reads its own password.
-func TestMinValidTakesTheLine(t *testing.T) {
+// TestCurrentExpired checks a certificate stands until it expires, and not
+// after, and that on a one-off vault, which records no CAs, it never does.
+func TestCurrentExpired(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.write(t, map[string]any{"min_valid": "30m"}, favMgmt, favDeploy)
-	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+	r.write(t, nil, favMgmt)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
+	}
+	cfg, err := config.Load(config.Path(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &signRun{}
+	tg := target{ca: "ssh_ca_management", principal: "admin", key: filepath.Join(r.home, ".ssh", "ssh_ca_management")}
+	v := vaultSettings{name: "prod", knownCAs: cfg.Vaults["prod"].KnownCAs}
+	if _, why := s.current(tg, v, time.Now()); why != "" {
+		t.Errorf("current() now = %q, want it to stand", why)
+	}
+	if _, why := s.current(tg, v, time.Now().Add(2*time.Hour)); why != "the certificate has expired" {
+		t.Errorf("current() after an hour = %q, want it expired", why)
+	}
+	v.name = ""
+	if _, why := s.current(tg, v, time.Now()); why != "a one-off vault has no CAs recorded" {
+		t.Errorf("current() on a one-off vault = %q, want it never to stand", why)
+	}
+}
+
+// TestCurrentTakesTheLine checks a vault that needs no login still takes its
+// line of stdin, so the next vault reads its own password.
+func TestCurrentTakesTheLine(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, nil, favMgmt, favDeploy)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 		t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 	}
-	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "--all", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "sign", "mgmt", "deploy", "--password-stdin")
 	if err != nil {
-		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
 	if got := strings.Fields(stdout); len(got) != 2 {
 		t.Errorf("stdout = %q, want both key paths", got)
@@ -580,10 +612,10 @@ func TestReplace(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			r.write(t, nil, favMgmt)
-			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--password-stdin"); err != nil {
+			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "sign", "mgmt", "--password-stdin"); err != nil {
 				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 			}
-			args := []string{"--vault", "dev", "--ca", "ssh_ca_management", "--role", "signer", "-n", "admin",
+			args := []string{"sign", "--vault", "dev", "--ca", "ssh_ca_management", "--role", "signer", "-n", "admin",
 				"--password-stdin"}
 			if tc.replace {
 				args = append(args, "--replace")

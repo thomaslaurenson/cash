@@ -60,9 +60,10 @@ func TestCompleteFavourites(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{name: "first argument offers the subcommands", args: []string{""}, want: []string{"version"}},
-		{name: "a prefix narrows the subcommands", args: []string{"v"}, want: []string{"version"}},
-		{name: "after a favourite nothing is offered", args: []string{"mgmt", ""}},
+		{name: "first argument offers the subcommands", args: []string{""}, want: []string{"sign", "save", "version"}},
+		{name: "a prefix narrows the subcommands", args: []string{"s"}, want: []string{"sign", "save"}},
+		{name: "cash takes no arguments", args: []string{"mgmt", ""}},
+		{name: "sign with nothing saved", args: []string{"sign", ""}},
 	}
 
 	for _, tc := range tests {

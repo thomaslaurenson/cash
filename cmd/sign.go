@@ -8,20 +8,53 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
-	"github.com/thomaslaurenson/cash/internal/knowncas"
 	"github.com/thomaslaurenson/cash/internal/signer"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
+
+// newSignCmd builds sign, which signs each favourite named and each CA given
+// with --ca, asking at a terminal for whatever the run still needs.
+func (a *App) newSignCmd() *cobra.Command {
+	var f signFlags
+	cmd := &cobra.Command{
+		Use:   "sign [favourite...]",
+		Short: "Sign favourites, or the CAs given with --ca",
+		Example: `  # Choose a favourite, or a vault, CA and principal, then sign
+  cash sign
+
+  # Sign favourites, logging in once per vault
+  cash sign mgmt deploy
+
+  # Sign with a CA on a configured vault
+  cash sign --vault prod --ca ssh_ca_management
+
+  # Sign with a one-off vault given by flags, with no config
+  cash sign --address https://vault.example.org --auth-method ldap --ca ssh_ca_management`,
+		Args:              cobra.ArbitraryArgs,
+		ValidArgsFunction: a.completeFavourites,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := noEmptyFlags(cmd.Flags()); err != nil {
+				return err
+			}
+			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, args, reservedNames(cmd.Root()))
+		},
+	}
+	f.register(cmd.Flags())
+	_ = cmd.RegisterFlagCompletionFunc("vault", a.completeVaults)
+	return cmd
+}
 
 // signRun is what one sign does, settled from its flags, the config and the
 // favourites before anything connects.
@@ -42,10 +75,8 @@ type signRun struct {
 	passwordStdin bool
 	interactive   bool
 
-	// minValid is how long a certificate must have left to be skipped, zero
-	// to always sign, and force signs regardless.
-	minValid time.Duration
-	force    bool
+	// force signs even a target whose certificate has not expired.
+	force bool
 
 	// replace replaces a valid certificate from another CA without asking.
 	replace bool
@@ -61,10 +92,9 @@ type signRun struct {
 	home  string
 	flags vaultFlags
 
-	// known records the CA of each vault and mount the run reaches, and
-	// knownChanged says whether it needs saving.
-	known        *knowncas.File
-	knownChanged bool
+	// recorded holds the CAs the run reached that their vault's known_cas
+	// does not have, by vault name and mount path, to be saved once it ends.
+	recorded map[string]map[string]string
 }
 
 // target is one CA to sign with, resolved as far as it can be before
@@ -91,7 +121,7 @@ type outcome struct {
 	err error
 }
 
-// runSign is the bare invocation, which signs each target, a vault at a time.
+// runSign signs each target, a vault at a time, for cash sign and cash save.
 //
 // It prints the key path of every target that signed on out, in target order,
 // so that ssh -i "$(cash ...)" works. A target that fails does not stop the
@@ -334,22 +364,24 @@ func (a *App) caKey(ctx context.Context, r *route, mount string) (ssh.PublicKey,
 // without signing again, and how long it is valid for. When it cannot, why
 // says what stopped it.
 //
-// It can stand when min_valid is set, the run is not forced, and the
-// certificate is for the public key now on disk, was signed by the CA
-// known_cas.json records for t's vault and mount, carries the principal t asks
-// for, and has at least min_valid left. A CA not yet recorded never can, since
-// nothing then says which CA signed the certificate.
+// It can stand when the run is not forced, and the certificate is for the
+// public key now on disk, was signed by the CA its vault's known_cas records
+// for t's mount, carries the principal t asks for, and has not expired. A CA
+// not yet recorded never can, since nothing then says which CA signed the
+// certificate, and so a one-off vault, which has nowhere to record one, always
+// signs.
 func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why string) {
 	switch {
-	case s.minValid <= 0:
-		return "", "min_valid is not set"
 	case s.force:
 		return "", "--force"
 	case t.ca == "":
 		return "", "the CA is still to be chosen"
 	}
-	fp, ok := s.known.Get(v.label(), t.ca)
-	if !ok {
+	fp, ok := v.knownCAs[t.ca]
+	switch {
+	case v.name == "":
+		return "", "a one-off vault has no CAs recorded"
+	case !ok:
 		return "", "no CA recorded for this vault and mount"
 	}
 	pubData, err := os.ReadFile(keys.PublicPath(t.key))
@@ -380,8 +412,8 @@ func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why 
 		return "valid until revoked", ""
 	}
 	rest := time.Unix(int64(cert.ValidBefore), 0).Sub(now)
-	if rest < s.minValid {
-		return "", "the certificate has less than min_valid left"
+	if rest <= 0 {
+		return "", "the certificate has expired"
 	}
 	return "valid for another " + timeLeft(rest), ""
 }
@@ -438,22 +470,59 @@ func fromOtherCA(key string, caKey ssh.PublicKey, now time.Time) (string, bool) 
 	return "valid for another " + timeLeft(rest), true
 }
 
-// recordCA notes key as the CA at mount on v, for known_cas.json.
+// recordCA notes key as the CA at mount on v, to be saved in v's known_cas
+// when the config does not already have it. A one-off vault has no entry in
+// the config to keep it in.
 func (s *signRun) recordCA(v vaultSettings, mount string, key ssh.PublicKey) {
-	if s.known.Record(v.label(), mount, ssh.FingerprintSHA256(key)) {
-		s.knownChanged = true
+	fp := ssh.FingerprintSHA256(key)
+	if v.name == "" || v.knownCAs[mount] == fp {
+		return
 	}
+	if s.recorded == nil {
+		s.recorded = map[string]map[string]string{}
+	}
+	if s.recorded[v.name] == nil {
+		s.recorded[v.name] = map[string]string{}
+	}
+	s.recorded[v.name][mount] = fp
 }
 
-// saveKnown writes known_cas.json when the run recorded a CA it did not know.
+// saveKnown adds the CAs the run recorded to their vaults' known_cas in the
+// config. The file is read again rather than reusing the copy read before
+// signing, so whatever another run changed in the meantime is kept, and a
+// vault that is not in it, such as one cash save failed to add, is left out.
+//
 // A failure is a warning: the signs have already happened, and the next run
 // that reaches the vault records the CA again.
 func (a *App) saveKnown(s *signRun) {
-	if !s.knownChanged {
+	if len(s.recorded) == 0 {
 		return
 	}
-	path := knowncas.Path(a.home)
-	if err := knowncas.Save(path, s.known); err != nil {
+	path := config.Path(a.home)
+	cfg, err := config.Load(path)
+	if err != nil {
+		a.logger.Warn("could not record the CAs reached", slog.String("path", path), slog.Any("error", err))
+		return
+	}
+	changed := false
+	for name, cas := range s.recorded {
+		cv, ok := cfg.Vaults[name]
+		if !ok {
+			continue
+		}
+		known := maps.Clone(cv.KnownCAs)
+		if known == nil {
+			known = map[string]string{}
+		}
+		maps.Copy(known, cas)
+		cv.KnownCAs = known
+		cfg.Vaults[name] = cv
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	if err := config.Save(path, cfg); err != nil {
 		a.logger.Warn("could not record the CAs reached", slog.String("path", path), slog.Any("error", err))
 	}
 }

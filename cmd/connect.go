@@ -44,8 +44,6 @@ type vaultSettings struct {
 	authPath string
 	username string
 
-	keyPrefix string
-
 	// role may hold {mount}, which stands for each target's mount path.
 	role string
 
@@ -53,6 +51,10 @@ type vaultSettings struct {
 	// empty.
 	jump    string
 	jumpKey string
+
+	// knownCAs is the fingerprint of each CA recorded for the vault in the
+	// config, by mount path. A one-off vault has none.
+	knownCAs map[string]string
 }
 
 // label names the vault in messages: its name in the config, or the address

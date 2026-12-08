@@ -3,9 +3,12 @@ package cmd
 import (
 	"maps"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
@@ -25,7 +28,7 @@ func TestSaveVault(t *testing.T) {
 	t.Parallel()
 	f := newFakeVault(t)
 	addr, caCert := startVault(t, f)
-	want := config.Vault{Address: addr, CACert: caCert, Method: config.MethodUserpass, Username: fakeUser}
+	want := config.Vault{Address: addr, CACert: caCert, AuthMethod: config.MethodUserpass, AuthUsername: fakeUser}
 
 	tests := []struct {
 		name string
@@ -74,8 +77,14 @@ func TestSaveVault(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(cfg.Names(), tc.wantNames) || cfg.Vaults[tc.wantVault] != want {
+			got := cfg.Vaults[tc.wantVault]
+			known := got.KnownCAs["ssh_ca_management"]
+			got.KnownCAs = nil
+			if !slices.Equal(cfg.Names(), tc.wantNames) || !reflect.DeepEqual(got, want) {
 				t.Errorf("config vaults = %+v, want only %s: %+v", cfg.Vaults, tc.wantVault, want)
+			}
+			if fp := ssh.FingerprintSHA256(f.ca.PublicKey()); known != fp {
+				t.Errorf("vault %s known CA ssh_ca_management = %q, want %q", tc.wantVault, known, fp)
 			}
 			favs, err := favourites.Load(favourites.Path(home))
 			if err != nil {
@@ -87,7 +96,7 @@ func TestSaveVault(t *testing.T) {
 				t.Errorf("saved %+v, %t; want %+v", got, ok, wantFav)
 			}
 
-			stdout, stderr, err := runHome(t, home, fakePassword+"\n", "mgmt", "--key-dir", keyDir, "--password-stdin")
+			stdout, stderr, err := runHome(t, home, fakePassword+"\n", "sign", "mgmt", "--key-dir", keyDir, "--password-stdin")
 			if err != nil || strings.TrimSpace(stdout) != filepath.Join(keyDir, "ssh_ca_management") {
 				t.Errorf("sign mgmt = %q, %v; stderr:\n%s", stdout, err, stderr)
 			}
@@ -104,7 +113,7 @@ func TestSaveVaultConfigured(t *testing.T) {
 	prod := r.vaults["prod"]
 
 	args := []string{"save", "mgmt", "--address", prod["address"].(string), "--ca-cert", prod["ca_cert"].(string),
-		"--method", "userpass", "--username", fakeUser, "-n", "admin", "--ca", "ssh_ca_management",
+		"--auth-method", "userpass", "--auth-username", fakeUser, "-n", "admin", "--ca", "ssh_ca_management",
 		"--password-stdin"}
 	_, stderr, err := runHome(t, r.home, fakePassword+"\n", args...)
 	if err != nil {
@@ -168,7 +177,7 @@ func TestSaveVaultRejects(t *testing.T) {
 				user = tc.user
 			}
 			args := append([]string{"save", tc.fav, "--address", prod["address"].(string),
-				"--ca-cert", prod["ca_cert"].(string), "--method", "userpass", "--username", user,
+				"--ca-cert", prod["ca_cert"].(string), "--auth-method", "userpass", "--auth-username", user,
 				"-n", "admin", "--ca", "ssh_ca_management", "--password-stdin"}, tc.extra...)
 			_, _, err := runHome(t, r.home, fakePassword+"\n", args...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

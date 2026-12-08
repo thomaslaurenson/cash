@@ -18,7 +18,6 @@ import (
 	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
-	"github.com/thomaslaurenson/cash/internal/knowncas"
 	"github.com/thomaslaurenson/cash/internal/ui"
 )
 
@@ -47,9 +46,6 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 	if s.ttl < 0 {
 		return nil, fmt.Errorf("--ttl %s: want a positive duration", s.ttl)
 	}
-	if f.minValid < 0 {
-		return nil, fmt.Errorf("--min-valid %s: want a positive duration, or 0 to always sign", f.minValid)
-	}
 
 	// The config's key_dir applies to a one-off vault too, so it is read even
 	// then, and only a missing file is no config at all.
@@ -62,17 +58,10 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 	cfgKeyDir := ""
 	if cfg != nil {
 		cfgKeyDir = cfg.KeyDir
-		s.minValid = cfg.MinValidDuration()
-	}
-	if f.minValidSet {
-		s.minValid = f.minValid
 	}
 	s.force = f.force
 	s.replace = f.replace
 	s.keyDir = expandHome(a.home, firstSet(f.keyDir, cfgKeyDir, filepath.Join(a.home, ".ssh")))
-	if s.known, err = knowncas.Load(knowncas.Path(a.home)); err != nil {
-		return nil, err
-	}
 
 	// The name is checked before anything else, so a bad one fails before any
 	// menu or password.
@@ -110,8 +99,6 @@ func (s *signRun) oneOff(f signFlags, args []string) error {
 		return fmt.Errorf("favourite %q cannot be used with --address: name the CA with --ca", args[0])
 	case f.vaultName != "":
 		return errors.New("--vault names a configured vault, so it cannot be used with --address")
-	case f.all:
-		return errors.New("--all signs favourites, which name a configured vault, so it cannot be used with --address")
 	}
 	cv := overlay(config.Vault{}, f.vault)
 	if err := cv.Check(config.Flag); err != nil {
@@ -124,7 +111,7 @@ func (s *signRun) oneOff(f signFlags, args []string) error {
 // oneOffSave settles cash save on a vault given by flags, which is saved to
 // the config along with the favourite. The favourite goes on the vault --vault
 // names, else the one configured vault with the same settings, else a new
-// vault named after the favourite. A vault that exists is never changed, so
+// vault named after the favourite. A vault's settings are never changed, so
 // one with other settings under the name chosen is an error.
 func (s *signRun) oneOffSave(cfg *config.Config, f signFlags, progress io.Writer) error {
 	cv := overlay(config.Vault{}, f.vault)
@@ -142,7 +129,7 @@ func (s *signRun) oneOffSave(cfg *config.Config, f signFlags, progress io.Writer
 			return fmt.Errorf("--vault %w", err)
 		}
 		if _, ok := cfg.Vaults[name]; ok && !slices.Contains(matching, name) {
-			return fmt.Errorf("vault %q in the config has other settings, and cash never changes a vault: "+
+			return fmt.Errorf("vault %q in the config has other settings, and cash never changes them: "+
 				"pass the settings it has, or another --vault", name)
 		}
 	case len(matching) == 1:
@@ -167,9 +154,8 @@ func (s *signRun) oneOffSave(cfg *config.Config, f signFlags, progress io.Writer
 	return s.addCAs(f.cas, 0)
 }
 
-// configured settles a run on the vaults in cfg: the favourites in args, or
-// every one with --all, then any --ca targets on --vault. With none of those
-// it asks at the terminal.
+// configured settles a run on the vaults in cfg: the favourites in args, then
+// any --ca targets on --vault. With none of those it asks at the terminal.
 func (s *signRun) configured(ctx context.Context, cfg *config.Config, f signFlags, args []string, u *ui.UI, progress io.Writer) error {
 	// A favourite keeps only its vault's name, so it could not keep what the
 	// vault flags change for this one run.
@@ -182,15 +168,6 @@ func (s *signRun) configured(ctx context.Context, cfg *config.Config, f signFlag
 		return err
 	}
 
-	if f.all {
-		if len(args) > 0 || len(f.cas) > 0 || f.vaultName != "" {
-			return errors.New("--all takes no other targets")
-		}
-		if len(favs.Favourites) == 0 {
-			return errors.New("--all: no favourites are saved")
-		}
-		args = favs.Names()
-	}
 	for _, name := range args {
 		fav, ok := favs.Get(name)
 		if !ok {
@@ -222,7 +199,7 @@ func (s *signRun) configured(ctx context.Context, cfg *config.Config, f signFlag
 		if s.save != "" {
 			return errors.New("stdin is not a terminal, so pass --ca")
 		}
-		return errors.New("stdin is not a terminal, so name a favourite, or pass --ca or --all")
+		return errors.New("stdin is not a terminal, so name a favourite, or pass --ca")
 	}
 	return s.pick(ctx, cfg, favs, u, progress)
 }
@@ -257,7 +234,7 @@ func (s *signRun) pick(ctx context.Context, cfg *config.Config, favs *favourites
 	if n := len(favs.Favourites); n > 0 && s.save == "" {
 		items := make([]ui.Item, 0, n+1)
 		for _, fav := range favs.Favourites {
-			items = append(items, ui.Item{Label: fav.Name, Detail: s.describeFavourite(fav, cfg)})
+			items = append(items, ui.Item{Label: fav.Name, Detail: s.describeFavourite(fav)})
 		}
 		items = append(items, ui.Item{Label: somethingElse, Detail: "choose a vault and a CA"})
 		idx, err := u.Select(ctx, "Select a favourite", items, 0)
@@ -322,9 +299,9 @@ func (s *signRun) check() error {
 			continue
 		}
 		if v.name == "" {
-			return errors.New("stdin is not a terminal, so pass --username")
+			return errors.New("stdin is not a terminal, so pass --auth-username")
 		}
-		return fmt.Errorf("stdin is not a terminal, so pass --username, or set username for vault %q", v.name)
+		return fmt.Errorf("stdin is not a terminal, so pass --auth-username, or set auth_username for vault %q", v.name)
 	}
 	if !s.passwordStdin {
 		return errors.New("stdin is not a terminal, so pass --password-stdin")
@@ -369,7 +346,7 @@ func (s *signRun) addCAs(cas []string, vi int) error {
 // flags and the vault's settings give.
 func (s *signRun) caTarget(ca string, vi int) (target, error) {
 	v := s.vaults[vi]
-	key, err := keyPath(ca, v.keyPrefix, s.keyDir)
+	key, err := keyPath(ca, s.keyDir)
 	if err != nil {
 		return target{}, err
 	}
@@ -396,7 +373,7 @@ func (s *signRun) addFavourite(fav favourites.Favourite, cfg *config.Config) err
 		return err
 	}
 	v := s.vaults[vi]
-	key, err := keyPath(fav.CA, v.keyPrefix, s.keyDir)
+	key, err := keyPath(fav.CA, s.keyDir)
 	if err != nil {
 		return fmt.Errorf("favourite %q: ca %w", fav.Name, err)
 	}
@@ -430,13 +407,13 @@ func (s *signRun) settings(name string, cv config.Vault) vaultSettings {
 		address:       cv.Address,
 		caCertPath:    expandHome(s.home, cv.CACert),
 		tlsServerName: cv.TLSServerName,
-		method:        cv.Method,
-		authPath:      firstSet(cv.AuthPath, cv.Method),
-		username:      cv.Username,
-		keyPrefix:     cv.KeyPrefix,
+		method:        cv.AuthMethod,
+		authPath:      firstSet(cv.AuthPath, cv.AuthMethod),
+		username:      cv.AuthUsername,
 		role:          cv.Role,
 		jump:          cv.Jump,
 		jumpKey:       expandHome(s.home, cv.JumpKey),
+		knownCAs:      cv.KnownCAs,
 	}
 }
 
@@ -450,26 +427,25 @@ func overlay(cv config.Vault, f vaultFlags) config.Vault {
 		}
 	}
 	set(&cv.Address, f.address)
-	set(&cv.Method, f.method)
+	set(&cv.AuthMethod, f.authMethod)
 	set(&cv.AuthPath, f.authPath)
-	set(&cv.Username, f.username)
+	set(&cv.AuthUsername, f.authUsername)
 	set(&cv.CACert, f.caCert)
 	set(&cv.TLSServerName, f.tlsServerName)
-	set(&cv.KeyPrefix, f.keyPrefix)
 	set(&cv.Jump, f.jump)
 	set(&cv.JumpKey, f.jumpKey)
 	return cv
 }
 
 // keyPath returns where the key pair for the CA at mount path ca goes: its
-// path with each "/" as "_", with prefix in front, under keyDir.
+// path with each "/" as "_", under keyDir.
 //
 // A mount path becomes both a URL path and a file name, so it is checked as
 // both: no empty, "." or ".." segment, which could step outside the mount or
 // the key directory, and no backslash, which is a separator on Windows. It is
 // never trimmed or rewritten, so a trailing "/" is an error rather than
 // quietly dropped.
-func keyPath(ca, prefix, keyDir string) (string, error) {
+func keyPath(ca, keyDir string) (string, error) {
 	for seg := range strings.SplitSeq(ca, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf("%q: want path segments separated by single slashes", ca)
@@ -478,7 +454,7 @@ func keyPath(ca, prefix, keyDir string) (string, error) {
 	if strings.Contains(ca, `\`) {
 		return "", fmt.Errorf("%q: a backslash cannot be part of a key file name", ca)
 	}
-	return filepath.Join(keyDir, prefix+strings.ReplaceAll(ca, "/", "_")), nil
+	return filepath.Join(keyDir, strings.ReplaceAll(ca, "/", "_")), nil
 }
 
 // checkPrincipal rejects a principal that Vault would read as more than one.
@@ -517,22 +493,19 @@ func describeVault(cv config.Vault) string {
 
 // describeFavourite is the detail beside a favourite in the favourite menu:
 // its vault and CA, and the time its certificate has left.
-func (s *signRun) describeFavourite(fav favourites.Favourite, cfg *config.Config) string {
+func (s *signRun) describeFavourite(fav favourites.Favourite) string {
 	detail := fav.Vault + " " + fav.CA
-	cv, ok := cfg.Vaults[fav.Vault]
-	if !ok {
-		return detail
-	}
-	key, err := keyPath(fav.CA, overlay(cv, s.flags).KeyPrefix, s.keyDir)
+	key, err := keyPath(fav.CA, s.keyDir)
 	if err != nil {
 		return detail
 	}
-	return detail + ", " + certificateLeft(key, time.Now())
+	return detail + ", " + certificateLeft(key, fav.Principal, time.Now())
 }
 
 // certificateLeft says how long the certificate for the key at key has left at
-// now, or why there is nothing to say.
-func certificateLeft(key string, now time.Time) string {
+// now, or why there is nothing to say. A certificate that does not carry
+// principal, when that is set, is not the one the favourite signs for.
+func certificateLeft(key, principal string, now time.Time) string {
 	data, err := os.ReadFile(keys.CertificatePath(key))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "no certificate"
@@ -543,6 +516,9 @@ func certificateLeft(key string, now time.Time) string {
 	cert, err := keys.ParseCertificate(data)
 	if err != nil {
 		return "certificate unreadable"
+	}
+	if principal != "" && !slices.Contains(cert.ValidPrincipals, principal) {
+		return "for another principal"
 	}
 	if cert.ValidBefore == ssh.CertTimeInfinity {
 		return "valid until revoked"

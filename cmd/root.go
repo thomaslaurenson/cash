@@ -64,34 +64,37 @@ func NewRootCmd(home string, noColour bool, in *os.File, out, errw io.Writer) *c
 		logger:   slog.New(slog.DiscardHandler),
 	}
 
-	var f signFlags
 	root := &cobra.Command{
-		Use:               "cash [favourite...]",
-		Short:             "Sign SSH keys with a Vault SSH CA",
-		Args:              cobra.ArbitraryArgs,
+		Use:   "cash",
+		Short: "Sign SSH keys with a Vault SSH CA",
+		Long: "Sign SSH keys with a Vault SSH CA.\n\n" +
+			"With no command, cash lists the favourites and the time each certificate has left.",
+		Example: `  # List the favourites and the time each certificate has left
+  cash
+
+  # Sign a favourite
+  cash sign mgmt
+
+  # Sign with a CA, then save it as a favourite
+  cash save mgmt --vault prod --ca ssh_ca_management`,
+		Args:              cobra.NoArgs,
+		ValidArgsFunction: cobra.NoFileCompletions,
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		Version:           Version,
-		ValidArgsFunction: a.completeFavourites,
 		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 			a.logger = newLogger(cmd.ErrOrStderr(), a.debug)
 		},
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := noEmptyFlags(cmd.Flags()); err != nil {
-				return err
-			}
-			f.minValidSet = cmd.Flags().Changed("min-valid")
-			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, args, reservedNames(cmd.Root()))
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return a.runList(cmd.OutOrStdout(), cmd.ErrOrStderr())
 		},
 	}
 	root.SetIn(in)
 	root.SetOut(out)
 	root.SetErr(errw)
 	root.PersistentFlags().BoolVar(&a.debug, "debug", false, "write diagnostics to stderr")
-	f.register(root.Flags())
-	root.Flags().BoolVar(&f.all, "all", false, "sign every favourite")
-	_ = root.RegisterFlagCompletionFunc("vault", a.completeVaults)
 
+	root.AddCommand(a.newSignCmd())
 	root.AddCommand(a.newSaveCmd())
 	root.AddCommand(newVersionCmd())
 	return root
@@ -137,24 +140,22 @@ func terminalSize(w io.Writer) ui.Size {
 // vaultFlags are the flags named after a vault's settings.
 type vaultFlags struct {
 	address       string
-	method        string
+	authMethod    string
 	authPath      string
-	username      string
+	authUsername  string
 	caCert        string
 	tlsServerName string
-	keyPrefix     string
 	jump          string
 	jumpKey       string
 }
 
 func (f *vaultFlags) register(fl *pflag.FlagSet) {
 	fl.StringVar(&f.address, "address", "", "vault URL, defining a one-off vault")
-	fl.StringVar(&f.method, "method", "", "auth method: ldap, userpass or token")
+	fl.StringVar(&f.authMethod, "auth-method", "", "auth method: ldap, userpass or token")
 	fl.StringVar(&f.authPath, "auth-path", "", "path the auth method is enabled at")
-	fl.StringVar(&f.username, "username", "", "login name for ldap and userpass")
+	fl.StringVar(&f.authUsername, "auth-username", "", "login name for ldap and userpass")
 	fl.StringVar(&f.caCert, "ca-cert", "", "PEM file of the CA that signed Vault's TLS certificate")
 	fl.StringVar(&f.tlsServerName, "tls-server-name", "", "name Vault's TLS certificate is checked against")
-	fl.StringVar(&f.keyPrefix, "key-prefix", "", "prefix added to the CA name to name key files")
 	fl.StringVar(&f.jump, "jump", "", "ssh destination of the jump host, which every connection then goes through")
 	fl.StringVar(&f.jumpKey, "jump-key", "", "identity file for the jump host")
 }
@@ -162,17 +163,15 @@ func (f *vaultFlags) register(fl *pflag.FlagSet) {
 // anySet reports whether any flag that changes a configured vault was given.
 // --address is not one: it defines a one-off vault instead.
 func (f vaultFlags) anySet() bool {
-	return f.method != "" || f.authPath != "" || f.username != "" || f.caCert != "" ||
-		f.tlsServerName != "" || f.keyPrefix != "" || f.jump != "" || f.jumpKey != ""
+	return f.authMethod != "" || f.authPath != "" || f.authUsername != "" || f.caCert != "" ||
+		f.tlsServerName != "" || f.jump != "" || f.jumpKey != ""
 }
 
-// signFlags are the bare invocation's flags, which cash save shares apart
-// from --all.
+// signFlags are cash sign's flags, which cash save shares.
 type signFlags struct {
 	vault         vaultFlags
 	vaultName     string
 	cas           []string
-	all           bool
 	role          string
 	principal     string
 	ttl           time.Duration
@@ -183,12 +182,8 @@ type signFlags struct {
 	// invocation.
 	save string
 
-	// minValidSet says whether --min-valid was given, since 0 is a value it
-	// can be given: it turns min_valid off for one run.
-	minValid    time.Duration
-	minValidSet bool
-	force       bool
-	replace     bool
+	force   bool
+	replace bool
 }
 
 func (f *signFlags) register(fl *pflag.FlagSet) {
@@ -201,8 +196,7 @@ func (f *signFlags) register(fl *pflag.FlagSet) {
 	fl.DurationVar(&f.ttl, "ttl", 0, "requested certificate lifetime, such as 8h")
 	fl.StringVar(&f.keyDir, "key-dir", "", "where key pairs and certificates are written")
 	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "read the password or token from stdin, one line per vault")
-	fl.DurationVar(&f.minValid, "min-valid", 0, "skip signing when the current certificate has at least this long left")
-	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has min_valid left")
+	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has not expired")
 	fl.BoolVar(&f.replace, "replace", false, "replace a valid certificate signed by a different CA without asking")
 	f.vault.register(fl)
 }
