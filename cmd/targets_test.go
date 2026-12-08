@@ -234,12 +234,18 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "favourite with two principals",
 			favs: []favourites.Favourite{{Name: "f", Vault: "prod", CA: "x", Principal: "a,b"}},
 			args: []string{"f"}, want: `favourite "f": principal "a,b"`},
-		{name: "save with two targets", favs: []favourites.Favourite{favMgmt},
-			args: []string{"mgmt", "--vault", "prod", "--ca", "x", "--save", "both"}, want: "exactly one target"},
+		{name: "save with two targets", args: []string{"save", "both", "--vault", "prod", "--ca", "x", "--ca", "y"},
+			want: "cash save signs one target"},
 		{name: "save under a name taken", favs: []favourites.Favourite{favMgmt},
-			args: []string{"--vault", "prod", "--ca", "x", "--save", "mgmt"}, want: "already exists"},
-		{name: "save as a command", args: []string{"--vault", "prod", "--ca", "x", "--save", "version"},
+			args: []string{"save", "mgmt", "--vault", "prod", "--ca", "x"}, want: "already exists"},
+		{name: "save as a command", args: []string{"save", "version", "--vault", "prod", "--ca", "x"},
 			want: "cash command"},
+		{name: "save with vault flags", args: []string{"save", "new", "--vault", "prod", "--ca", "x", "--jump", "b"},
+			want: "pass --address to save them as a vault"},
+		{name: "save without a CA", args: []string{"save", "new", "--vault", "prod"},
+			want: "stdin is not a terminal, so pass --ca"},
+		{name: "save with no name", args: []string{"save", "--vault", "prod", "--ca", "x"},
+			want: "the favourite's name"},
 		{name: "empty flag", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--jump", ""},
 			want: "--jump is empty"},
 		{name: "no username for the vault", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt"},
@@ -290,7 +296,6 @@ func TestSignOneOffRejects(t *testing.T) {
 	}{
 		{name: "vault", args: []string{"--vault", "prod", "--ca", "x"}, want: "--vault"},
 		{name: "all", args: []string{"--all"}, want: "--all"},
-		{name: "save", args: []string{"--ca", "x", "--save", "mgmt"}, want: "--save"},
 		{name: "no config and no address", args: []string{"--ca", "x"}, want: "pass --address"},
 	}
 	for _, tc := range tests {
@@ -330,17 +335,17 @@ func TestSignSeveralVaultsOneFails(t *testing.T) {
 	}
 }
 
-// TestSave checks --save keeps the target as it signed, and that the
+// TestSave checks cash save keeps the target as it signed, and that the
 // favourite then signs on its own.
 func TestSave(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.write(t, nil)
 
-	_, stderr, err := runHome(t, r.home, fakePassword+"\n", "--vault", "prod", "--ca", "ssh_ca_management",
-		"-n", "admin", "--ttl", "8h", "--save", "mgmt", "--password-stdin")
+	_, stderr, err := runHome(t, r.home, fakePassword+"\n", "save", "mgmt", "--vault", "prod",
+		"--ca", "ssh_ca_management", "-n", "admin", "--ttl", "8h", "--password-stdin")
 	if err != nil {
-		t.Fatalf("sign --save error = %v; stderr:\n%s", err, stderr)
+		t.Fatalf("save error = %v; stderr:\n%s", err, stderr)
 	}
 	if !strings.Contains(stderr, "[+] Saved favourite mgmt") {
 		t.Errorf("stderr = %q, want the save reported", stderr)
@@ -367,8 +372,8 @@ func TestSaveNotAfterAFailedSign(t *testing.T) {
 	r := newRig(t)
 	r.write(t, nil)
 
-	_, _, err := runHome(t, r.home, fakePassword+"\n", "--vault", "prod", "--ca", "ssh_ca_management",
-		"-n", "root", "--save", "mgmt", "--password-stdin")
+	_, _, err := runHome(t, r.home, fakePassword+"\n", "save", "mgmt", "--vault", "prod",
+		"--ca", "ssh_ca_management", "-n", "root", "--password-stdin")
 	if err == nil {
 		t.Fatal("sign error = nil, want the refused principal")
 	}
@@ -439,7 +444,7 @@ func TestCompleteConfigured(t *testing.T) {
 			var got []string
 			for _, l := range lines[:len(lines)-1] {
 				name, _, _ := strings.Cut(l, "\t")
-				if name != "completion" && name != "help" && name != "version" {
+				if name != "completion" && name != "help" && name != "save" && name != "version" {
 					got = append(got, name)
 				}
 			}

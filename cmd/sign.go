@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/thomaslaurenson/cash/internal/config"
 	"github.com/thomaslaurenson/cash/internal/favourites"
 	"github.com/thomaslaurenson/cash/internal/keys"
 	"github.com/thomaslaurenson/cash/internal/knowncas"
@@ -48,10 +50,12 @@ type signRun struct {
 	// replace replaces a valid certificate from another CA without asking.
 	replace bool
 
-	// save names the favourite to save the run's one target as, and reserved
-	// the names a favourite cannot take.
-	save     string
-	reserved []string
+	// save names the favourite cash save keeps the run's one target as, and
+	// reserved the names a favourite cannot take. saveVault is the vault it
+	// adds to the config first, when the flags gave one the config lacks.
+	save      string
+	saveVault *config.Vault
+	reserved  []string
 
 	// home and flags settle a vault added once a menu has chosen it.
 	home  string
@@ -454,10 +458,41 @@ func (a *App) saveKnown(s *signRun) {
 	}
 }
 
-// saveFavourite saves the run's one target, as it signed, under the name
-// --save gave. The file is read again rather than reusing the copy read before
-// signing, so a favourite saved by another run in the meantime is kept.
+// saveVault adds the vault cash save was given by flags to the config,
+// creating the file when there is none. The file is read again rather than
+// reusing the copy read before signing, so a vault another run added in the
+// meantime is kept, and one it added under the same name is not replaced.
+func (a *App) saveVault(s *signRun, errw io.Writer) error {
+	name := s.vaults[0].name
+	path := config.Path(a.home)
+	cfg, err := config.Load(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		cfg = &config.Config{Vaults: map[string]config.Vault{}}
+	case err != nil:
+		return err
+	}
+	if _, ok := cfg.Vaults[name]; ok {
+		return fmt.Errorf("save vault %q: a vault of that name was added while signing", name)
+	}
+	cfg.Vaults[name] = *s.saveVault
+	if err := config.Save(path, cfg); err != nil {
+		return fmt.Errorf("save vault %q: %w", name, err)
+	}
+	fmt.Fprintf(errw, "[+] Saved vault %s\n", name)
+	return nil
+}
+
+// saveFavourite saves the run's one target, as it signed, under the name cash
+// save gave, after its vault when that is new. The file is read again rather
+// than reusing the copy read before signing, so a favourite saved by another
+// run in the meantime is kept.
 func (a *App) saveFavourite(s *signRun, errw io.Writer) error {
+	if s.saveVault != nil {
+		if err := a.saveVault(s, errw); err != nil {
+			return err
+		}
+	}
 	t := s.targets[0]
 	fav := favourites.Favourite{
 		Name:      s.save,
