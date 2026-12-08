@@ -344,7 +344,6 @@ Each setting has a key in the config and a flag that overrides it for one run. `
 | `ca_cert` | `--ca-cert` | The system trust store | A Vault whose TLS certificate is signed by a private CA, given as a PEM file |
 | `tls_server_name` | `--tls-server-name` | The host in `address` | An address the TLS certificate does not carry, such as an IP |
 | `role` | `--role` | Chosen from the mount's roles at a terminal | Naming the role on every mount. `{mount}_role` gives `ssh_ca_management_role` |
-| `key_prefix` | `--key-prefix` | None | Two vaults that each have a CA at the same mount path |
 | `jump` | `--jump` | None: connect directly | A jump host: `[user@]host[:port]` or an ssh config alias |
 | `jump_key` | `--jump-key` | Your ssh config and agent | A key for the jump host that ssh would not otherwise use |
 
@@ -391,11 +390,11 @@ Only `name`, `vault` and `ca` are required. `cash save` records the role and pri
 
 | What | Where |
 |---|---|
-| Key pair | `<key_dir>/<name>` and `<name>.pub`, where `<name>` is the CA's mount path with any `key_prefix` in front and each `/` as `_` |
+| Key pair | `<key_dir>/<name>` and `<name>.pub`, where `<name>` is the CA's mount path with each `/` as `_` |
 | Certificate | `<name>-cert.pub`, beside the key, where `ssh` loads it automatically |
 | CA fingerprints | `~/.cash/known_cas.json`, written by cash to tell a certificate from this vault's CA from one signed elsewhere |
 
-For example, a CA at `team/infra` on a vault with `"key_prefix": "prod_"` gives the key `~/.ssh/prod_team_infra`, and the certificate `~/.ssh/prod_team_infra-cert.pub`.
+For example, a CA at `team/infra` gives the key `~/.ssh/team_infra`, and the certificate `~/.ssh/team_infra-cert.pub`.
 
 cash reuses an existing key whatever its type. A new key is ed25519, with no passphrase, since it is useless without a certificate that expires within hours. Every file is written readable by you alone, and a failed sign leaves the old key and certificate untouched.
 

@@ -257,7 +257,7 @@ func (s *signRun) pick(ctx context.Context, cfg *config.Config, favs *favourites
 	if n := len(favs.Favourites); n > 0 && s.save == "" {
 		items := make([]ui.Item, 0, n+1)
 		for _, fav := range favs.Favourites {
-			items = append(items, ui.Item{Label: fav.Name, Detail: s.describeFavourite(fav, cfg)})
+			items = append(items, ui.Item{Label: fav.Name, Detail: s.describeFavourite(fav)})
 		}
 		items = append(items, ui.Item{Label: somethingElse, Detail: "choose a vault and a CA"})
 		idx, err := u.Select(ctx, "Select a favourite", items, 0)
@@ -369,7 +369,7 @@ func (s *signRun) addCAs(cas []string, vi int) error {
 // flags and the vault's settings give.
 func (s *signRun) caTarget(ca string, vi int) (target, error) {
 	v := s.vaults[vi]
-	key, err := keyPath(ca, v.keyPrefix, s.keyDir)
+	key, err := keyPath(ca, s.keyDir)
 	if err != nil {
 		return target{}, err
 	}
@@ -396,7 +396,7 @@ func (s *signRun) addFavourite(fav favourites.Favourite, cfg *config.Config) err
 		return err
 	}
 	v := s.vaults[vi]
-	key, err := keyPath(fav.CA, v.keyPrefix, s.keyDir)
+	key, err := keyPath(fav.CA, s.keyDir)
 	if err != nil {
 		return fmt.Errorf("favourite %q: ca %w", fav.Name, err)
 	}
@@ -433,7 +433,6 @@ func (s *signRun) settings(name string, cv config.Vault) vaultSettings {
 		method:        cv.Method,
 		authPath:      firstSet(cv.AuthPath, cv.Method),
 		username:      cv.Username,
-		keyPrefix:     cv.KeyPrefix,
 		role:          cv.Role,
 		jump:          cv.Jump,
 		jumpKey:       expandHome(s.home, cv.JumpKey),
@@ -455,21 +454,20 @@ func overlay(cv config.Vault, f vaultFlags) config.Vault {
 	set(&cv.Username, f.username)
 	set(&cv.CACert, f.caCert)
 	set(&cv.TLSServerName, f.tlsServerName)
-	set(&cv.KeyPrefix, f.keyPrefix)
 	set(&cv.Jump, f.jump)
 	set(&cv.JumpKey, f.jumpKey)
 	return cv
 }
 
 // keyPath returns where the key pair for the CA at mount path ca goes: its
-// path with each "/" as "_", with prefix in front, under keyDir.
+// path with each "/" as "_", under keyDir.
 //
 // A mount path becomes both a URL path and a file name, so it is checked as
 // both: no empty, "." or ".." segment, which could step outside the mount or
 // the key directory, and no backslash, which is a separator on Windows. It is
 // never trimmed or rewritten, so a trailing "/" is an error rather than
 // quietly dropped.
-func keyPath(ca, prefix, keyDir string) (string, error) {
+func keyPath(ca, keyDir string) (string, error) {
 	for seg := range strings.SplitSeq(ca, "/") {
 		if seg == "" || seg == "." || seg == ".." {
 			return "", fmt.Errorf("%q: want path segments separated by single slashes", ca)
@@ -478,7 +476,7 @@ func keyPath(ca, prefix, keyDir string) (string, error) {
 	if strings.Contains(ca, `\`) {
 		return "", fmt.Errorf("%q: a backslash cannot be part of a key file name", ca)
 	}
-	return filepath.Join(keyDir, prefix+strings.ReplaceAll(ca, "/", "_")), nil
+	return filepath.Join(keyDir, strings.ReplaceAll(ca, "/", "_")), nil
 }
 
 // checkPrincipal rejects a principal that Vault would read as more than one.
@@ -517,13 +515,9 @@ func describeVault(cv config.Vault) string {
 
 // describeFavourite is the detail beside a favourite in the favourite menu:
 // its vault and CA, and the time its certificate has left.
-func (s *signRun) describeFavourite(fav favourites.Favourite, cfg *config.Config) string {
+func (s *signRun) describeFavourite(fav favourites.Favourite) string {
 	detail := fav.Vault + " " + fav.CA
-	cv, ok := cfg.Vaults[fav.Vault]
-	if !ok {
-		return detail
-	}
-	key, err := keyPath(fav.CA, overlay(cv, s.flags).KeyPrefix, s.keyDir)
+	key, err := keyPath(fav.CA, s.keyDir)
 	if err != nil {
 		return detail
 	}

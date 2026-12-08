@@ -44,8 +44,6 @@ type vaultSettings struct {
 	authPath string
 	username string
 
-	keyPrefix string
-
 	// role may hold {mount}, which stands for each target's mount path.
 	role string
 

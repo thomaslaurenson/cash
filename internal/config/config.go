@@ -65,8 +65,6 @@ type Vault struct {
 	// the mount path.
 	Role string `json:"role,omitempty"`
 
-	KeyPrefix string `json:"key_prefix,omitempty"`
-
 	// Jump is the ssh destination of the jump host. Set, every connection goes
 	// through it; empty, cash connects directly.
 	Jump    string `json:"jump,omitempty"`

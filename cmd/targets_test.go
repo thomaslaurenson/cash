@@ -150,8 +150,8 @@ func TestSignConfigured(t *testing.T) {
 		},
 		{
 			name: "vault flag for one run",
-			favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--key-prefix", "prod_"}, input: fakePassword,
-			wantKeys: []string{".ssh/prod_ssh_ca_management"},
+			favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--auth-path", "corp"}, input: fakePassword,
+			wantKeys: []string{".ssh/ssh_ca_management"}, wantProd: []string{"POST auth/corp/login/" + fakeUser},
 		},
 	}
 	for _, tc := range tests {

@@ -389,11 +389,6 @@ func TestSign(t *testing.T) {
 			wantRequest: "POST ssh_ca_management/sign/signer", wantLogins: 1, wantRevoked: true,
 		},
 		{
-			name:     "key prefix",
-			args:     signArgs("--role", "signer", "-n", "admin", "--key-prefix", "prod_", "--ca", "ssh_ca_management"),
-			wantKeys: []string{"keys/prod_ssh_ca_management"}, wantLogins: 1, wantRevoked: true,
-		},
-		{
 			name:        "mount path with a slash",
 			args:        signArgs("--role", "signer", "-n", "admin", "--ca", "team/infra"),
 			wantKeys:    []string{"keys/team_infra"},

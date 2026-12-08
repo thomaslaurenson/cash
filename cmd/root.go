@@ -142,7 +142,6 @@ type vaultFlags struct {
 	username      string
 	caCert        string
 	tlsServerName string
-	keyPrefix     string
 	jump          string
 	jumpKey       string
 }
@@ -154,7 +153,6 @@ func (f *vaultFlags) register(fl *pflag.FlagSet) {
 	fl.StringVar(&f.username, "username", "", "login name for ldap and userpass")
 	fl.StringVar(&f.caCert, "ca-cert", "", "PEM file of the CA that signed Vault's TLS certificate")
 	fl.StringVar(&f.tlsServerName, "tls-server-name", "", "name Vault's TLS certificate is checked against")
-	fl.StringVar(&f.keyPrefix, "key-prefix", "", "prefix added to the CA name to name key files")
 	fl.StringVar(&f.jump, "jump", "", "ssh destination of the jump host, which every connection then goes through")
 	fl.StringVar(&f.jumpKey, "jump-key", "", "identity file for the jump host")
 }
@@ -163,7 +161,7 @@ func (f *vaultFlags) register(fl *pflag.FlagSet) {
 // --address is not one: it defines a one-off vault instead.
 func (f vaultFlags) anySet() bool {
 	return f.method != "" || f.authPath != "" || f.username != "" || f.caCert != "" ||
-		f.tlsServerName != "" || f.keyPrefix != "" || f.jump != "" || f.jumpKey != ""
+		f.tlsServerName != "" || f.jump != "" || f.jumpKey != ""
 }
 
 // signFlags are the bare invocation's flags, which cash save shares apart
