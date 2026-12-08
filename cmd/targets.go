@@ -110,8 +110,6 @@ func (s *signRun) oneOff(f signFlags, args []string) error {
 		return fmt.Errorf("favourite %q cannot be used with --address: name the CA with --ca", args[0])
 	case f.vaultName != "":
 		return errors.New("--vault names a configured vault, so it cannot be used with --address")
-	case f.all:
-		return errors.New("--all signs favourites, which name a configured vault, so it cannot be used with --address")
 	}
 	cv := overlay(config.Vault{}, f.vault)
 	if err := cv.Check(config.Flag); err != nil {
@@ -167,9 +165,8 @@ func (s *signRun) oneOffSave(cfg *config.Config, f signFlags, progress io.Writer
 	return s.addCAs(f.cas, 0)
 }
 
-// configured settles a run on the vaults in cfg: the favourites in args, or
-// every one with --all, then any --ca targets on --vault. With none of those
-// it asks at the terminal.
+// configured settles a run on the vaults in cfg: the favourites in args, then
+// any --ca targets on --vault. With none of those it asks at the terminal.
 func (s *signRun) configured(ctx context.Context, cfg *config.Config, f signFlags, args []string, u *ui.UI, progress io.Writer) error {
 	// A favourite keeps only its vault's name, so it could not keep what the
 	// vault flags change for this one run.
@@ -182,15 +179,6 @@ func (s *signRun) configured(ctx context.Context, cfg *config.Config, f signFlag
 		return err
 	}
 
-	if f.all {
-		if len(args) > 0 || len(f.cas) > 0 || f.vaultName != "" {
-			return errors.New("--all takes no other targets")
-		}
-		if len(favs.Favourites) == 0 {
-			return errors.New("--all: no favourites are saved")
-		}
-		args = favs.Names()
-	}
 	for _, name := range args {
 		fav, ok := favs.Get(name)
 		if !ok {
@@ -222,7 +210,7 @@ func (s *signRun) configured(ctx context.Context, cfg *config.Config, f signFlag
 		if s.save != "" {
 			return errors.New("stdin is not a terminal, so pass --ca")
 		}
-		return errors.New("stdin is not a terminal, so name a favourite, or pass --ca or --all")
+		return errors.New("stdin is not a terminal, so name a favourite, or pass --ca")
 	}
 	return s.pick(ctx, cfg, favs, u, progress)
 }

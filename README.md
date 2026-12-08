@@ -60,7 +60,6 @@ Run `cash` with the name of a favourite, or name a CA with `--ca`. At a terminal
 cash                      # choose a favourite, or a vault, CA and principal, then sign
 cash mgmt                 # sign the favourite named "mgmt"
 cash mgmt deploy          # sign several favourites, logging in once per vault
-cash --all                # sign every favourite, logging in once per vault
 cash --vault prod --ca ssh_ca_management              # sign with a CA on a configured vault
 cash --address https://vault.example.org --method ldap --ca ssh_ca_management   # a one-off vault, no config
 
@@ -195,7 +194,7 @@ Without `--username` in the lines, cash asks for it at every sign. To save it wi
 
 ### Without a config file
 
-`--address` defines a one-off vault, and the other flags fill in what the config would. The flags match the config keys, so `--tls-server-name` sets `tls_server_name`. Favourites need a configured vault, and so do `--vault` and `--all`, so on a plain `cash` run they are errors with `--address`. `cash save` keeps the vault in the config instead (see Share a setup).
+`--address` defines a one-off vault, and the other flags fill in what the config would. The flags match the config keys, so `--tls-server-name` sets `tls_server_name`. Favourites need a configured vault, and so does `--vault`, so on a plain `cash` run they are errors with `--address`. `cash save` keeps the vault in the config instead (see Share a setup).
 
 ```sh
 cash --address https://vault.example.org \
@@ -277,7 +276,7 @@ With several targets, a failure on one does not stop the others. The targets tha
 
 ### Flags
 
-These go on the bare invocation, which signs, and on `cash save`, apart from `--all`:
+These go on the bare invocation, which signs, and on `cash save`:
 
 | Flag | Description | Default |
 |---|---|---|
@@ -290,7 +289,6 @@ These go on the bare invocation, which signs, and on `cash save`, apart from `--
 | `--new-key` | Generate a fresh key pair before signing | `false` |
 | `--force` | Sign even when the current certificate has `min_valid` left | `false` |
 | `--replace` | Replace a valid certificate signed by a different CA without asking | `false` |
-| `--all` | Sign every favourite | `false` |
 | `--password-stdin` | Read the password or token from stdin, one line per vault | `false` |
 | `--json` | Print the result as JSON | `false` |
 

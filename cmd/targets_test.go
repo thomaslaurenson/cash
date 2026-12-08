@@ -120,12 +120,6 @@ func TestSignConfigured(t *testing.T) {
 			wantKeys: []string{".ssh/ssh_ca_deploy", ".ssh/ssh_ca_management"},
 		},
 		{
-			name: "every favourite",
-			favs: []favourites.Favourite{favMgmt, favDeploy}, args: []string{"--all"},
-			input:    fakePassword + "\n" + devPassword,
-			wantKeys: []string{".ssh/ssh_ca_management", ".ssh/ssh_ca_deploy"},
-		},
-		{
 			// The favourite is on dev, which therefore takes the first line.
 			name: "favourite and CAs, in that order",
 			favs: []favourites.Favourite{favDeploy}, input: devPassword + "\n" + fakePassword,
@@ -213,9 +207,6 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "unknown favourite", favs: []favourites.Favourite{favMgmt, favDeploy}, args: []string{"web"},
 			want: `no favourite "web": the favourites are mgmt, deploy`},
 		{name: "no favourites saved", args: []string{"web"}, want: "none are saved"},
-		{name: "all with a favourite", favs: []favourites.Favourite{favMgmt}, args: []string{"--all", "mgmt"},
-			want: "--all takes no other targets"},
-		{name: "all with nothing saved", args: []string{"--all"}, want: "no favourites are saved"},
 		{name: "unknown vault", args: []string{"--vault", "test", "--ca", "x"},
 			want: `no vault "test" in the config: the vaults are dev, prod`},
 		{name: "CA without a vault", args: []string{"--ca", "x"}, want: "pass --vault"},
@@ -225,7 +216,7 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "vault without a CA beside a favourite", favs: []favourites.Favourite{favMgmt},
 			args: []string{"mgmt", "--vault", "prod"}, want: "pass --ca"},
 		{name: "vault flags across two vaults", favs: []favourites.Favourite{favMgmt, favDeploy},
-			args: []string{"--all", "--jump", "bastion"}, want: "these targets are on prod, dev"},
+			args: []string{"mgmt", "deploy", "--jump", "bastion"}, want: "these targets are on prod, dev"},
 		{name: "favourite on a vault not configured",
 			favs: []favourites.Favourite{{Name: "old", Vault: "staging", CA: "x"}}, args: []string{"old"},
 			want: `favourite "old": no vault "staging"`},
@@ -251,7 +242,7 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "no username for the vault", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt"},
 			broken: "username", want: `set username for vault "prod"`},
 		{name: "config with an unknown key", args: []string{"mgmt"}, broken: "key", want: `unknown key "rol"`},
-		{name: "nothing named", args: nil, want: "name a favourite, or pass --ca or --all"},
+		{name: "nothing named", args: nil, want: "name a favourite, or pass --ca"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,7 +286,6 @@ func TestSignOneOffRejects(t *testing.T) {
 		want string
 	}{
 		{name: "vault", args: []string{"--vault", "prod", "--ca", "x"}, want: "--vault"},
-		{name: "all", args: []string{"--all"}, want: "--all"},
 		{name: "no config and no address", args: []string{"--ca", "x"}, want: "pass --address"},
 	}
 	for _, tc := range tests {
@@ -461,8 +451,8 @@ func TestKnownCAs(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	r.write(t, nil, favMgmt, favDeploy)
-	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "--all", "--password-stdin"); err != nil {
-		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n"+devPassword+"\n", "mgmt", "deploy", "--password-stdin"); err != nil {
+		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
 	addr, caCert := startVault(t, r.prod)
 	args := []string{"--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
@@ -553,9 +543,9 @@ func TestMinValidTakesTheLine(t *testing.T) {
 	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 		t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 	}
-	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "--all", "--password-stdin")
+	stdout, stderr, err := runHome(t, r.home, "not needed\n"+devPassword+"\n", "mgmt", "deploy", "--password-stdin")
 	if err != nil {
-		t.Fatalf("sign --all error = %v; stderr:\n%s", err, stderr)
+		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
 	if got := strings.Fields(stdout); len(got) != 2 {
 		t.Errorf("stdout = %q, want both key paths", got)

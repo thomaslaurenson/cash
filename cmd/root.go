@@ -89,7 +89,6 @@ func NewRootCmd(home string, noColour bool, in *os.File, out, errw io.Writer) *c
 	root.SetErr(errw)
 	root.PersistentFlags().BoolVar(&a.debug, "debug", false, "write diagnostics to stderr")
 	f.register(root.Flags())
-	root.Flags().BoolVar(&f.all, "all", false, "sign every favourite")
 	_ = root.RegisterFlagCompletionFunc("vault", a.completeVaults)
 
 	root.AddCommand(a.newSaveCmd())
@@ -164,13 +163,11 @@ func (f vaultFlags) anySet() bool {
 		f.tlsServerName != "" || f.jump != "" || f.jumpKey != ""
 }
 
-// signFlags are the bare invocation's flags, which cash save shares apart
-// from --all.
+// signFlags are the bare invocation's flags, which cash save shares.
 type signFlags struct {
 	vault         vaultFlags
 	vaultName     string
 	cas           []string
-	all           bool
 	role          string
 	principal     string
 	ttl           time.Duration
