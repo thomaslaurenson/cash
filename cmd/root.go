@@ -152,12 +152,12 @@ type vaultFlags struct {
 func (f *vaultFlags) register(fl *pflag.FlagSet) {
 	fl.StringVar(&f.address, "address", "", "vault URL, defining a one-off vault")
 	fl.StringVar(&f.authMethod, "auth-method", "", "auth method: ldap, userpass or token")
-	fl.StringVar(&f.authPath, "auth-path", "", "path the auth method is enabled at")
-	fl.StringVar(&f.authUsername, "auth-username", "", "login name for ldap and userpass")
-	fl.StringVar(&f.caCert, "ca-cert", "", "PEM file of the CA that signed Vault's TLS certificate")
-	fl.StringVar(&f.tlsServerName, "tls-server-name", "", "name Vault's TLS certificate is checked against")
-	fl.StringVar(&f.jump, "jump", "", "ssh destination of the jump host, which every connection then goes through")
-	fl.StringVar(&f.jumpKey, "jump-key", "", "identity file for the jump host")
+	fl.StringVar(&f.authPath, "auth-path", "", "path the auth method is enabled at, defaulting to the method's name")
+	fl.StringVar(&f.authUsername, "auth-username", "", "login name for ldap and userpass, asked for at a terminal when not given")
+	fl.StringVar(&f.caCert, "ca-cert", "", "PEM file of the CA that signed Vault's TLS certificate, defaulting to the system trust store")
+	fl.StringVar(&f.tlsServerName, "tls-server-name", "", "name Vault's TLS certificate is checked against, defaulting to the host in the address")
+	fl.StringVar(&f.jump, "jump", "", "jump host every connection goes through, as [user@]host[:port] or an ssh config alias, connecting directly when not given")
+	fl.StringVar(&f.jumpKey, "jump-key", "", "identity file for the jump host, defaulting to your ssh config and agent")
 }
 
 // anySet reports whether any flag that changes a configured vault was given.
@@ -189,12 +189,12 @@ type signFlags struct {
 func (f *signFlags) register(fl *pflag.FlagSet) {
 	// An array rather than a slice, so a comma stays part of the mount path
 	// instead of splitting one CA into two.
-	fl.StringArrayVar(&f.cas, "ca", nil, "CA to sign with, by its mount path, repeatable")
-	fl.StringVar(&f.vaultName, "vault", "", "configured vault the --ca targets are on")
-	fl.StringVarP(&f.principal, "principal", "n", "", "principal to sign for")
-	fl.StringVar(&f.role, "role", "", "role to sign with, where {mount} stands for the mount path")
-	fl.DurationVar(&f.ttl, "ttl", 0, "requested certificate lifetime, such as 8h")
-	fl.StringVar(&f.keyDir, "key-dir", "", "where key pairs and certificates are written")
+	fl.StringArrayVar(&f.cas, "ca", nil, "CA to sign with, by its mount path, repeatable, chosen from a menu at a terminal when not given")
+	fl.StringVar(&f.vaultName, "vault", "", "configured vault the --ca targets are on, defaulting at a terminal to the only one configured")
+	fl.StringVarP(&f.principal, "principal", "n", "", "principal to sign for, chosen from the role's principals at a terminal when not given")
+	fl.StringVar(&f.role, "role", "", "role to sign with, where {mount} stands for the mount path, defaulting to the vault's role, else chosen at a terminal")
+	fl.DurationVar(&f.ttl, "ttl", 0, "certificate lifetime sent to Vault, such as 8h, defaulting to the role's default")
+	fl.StringVar(&f.keyDir, "key-dir", "", "where key pairs and certificates are written, defaulting to key_dir in the config, else ~/.ssh")
 	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "read the password or token from stdin, one line per vault")
 	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has not expired")
 	fl.BoolVar(&f.replace, "replace", false, "replace a valid certificate signed by a different CA without asking")
