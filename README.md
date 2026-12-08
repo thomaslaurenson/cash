@@ -12,8 +12,6 @@ A command-line tool that signs SSH keys with a Vault SSH CA, reaching Vault dire
 
 The Vault CLI can sign a key with `vault write <mount>/sign/<role>`. You still generate the key, pass in its public half and save the certificate yourself, one CA at a time. A Vault behind a jump host also needs a tunnel of its own. cash does all of this in one command, with no `vault` CLI and no `ssh-keygen`. It writes the certificate beside the key, where `ssh` finds it.
 
-cash 0.1.0 is the first release. It is tested on Linux against Vault 2.2.2. The macOS and Windows builds are untested. cash signs user certificates, not host keys.
-
 ## Installation
 
 cash is a single binary. It runs the first `ssh` on your `PATH`, and only to reach Vault through a jump host. On Windows, that should be the OpenSSH client built into Windows.
@@ -40,17 +38,91 @@ To build from a clone, which needs the Go version named in `go.mod`, run `make b
 
 ## Usage
 
-A vault is an entry in cash's config: one way of reaching one Vault server. A favourite is a saved CA on a vault, with its role and principal. `cash sign` signs favourites, or the CAs you name with `--ca`. `cash` on its own lists your favourites.
+`cash sign` signs a key with a CA on Vault, and `cash save` signs one and keeps its settings as a favourite. `cash` on its own lists your favourites.
+
+### Sign a key
+
+Use this to try cash, or when you can reach Vault directly. Name Vault with `--address`, and nothing needs setting up first. At a terminal, cash asks for anything it was not given, here the password and the principal:
+
+```console
+$ cash sign --address https://vault.example.org --auth-method ldap \
+       --auth-username jdoe --role ssh_ca_management_role --ca ssh_ca_management
+[*] Connecting to vault.example.org
+[?] Password for jdoe:
+[?] Select a principal: admin
+[+] Signed ssh_ca_management for admin, valid until 2026-12-02 06:14
+/home/jdoe/.ssh/ssh_ca_management
+$ ssh -i ~/.ssh/ssh_ca_management admin@web01.example.org
+```
+
+The key is named after the CA's mount path, and `ssh` loads its certificate, `ssh_ca_management-cert.pub`, from beside it. In PowerShell, end each continued line with a backtick instead of a backslash.
+
+### Sign through a jump host
+
+Use this when Vault is only reachable through a jump host. Give the jump host with `--jump`, as you would to `ssh -J`:
+
+```console
+$ cash sign --address https://vault.example.org --auth-method ldap \
+       --auth-username jdoe --jump jdoe@bastion.example.org \
+       --role ssh_ca_management_role --ca ssh_ca_management
+[*] Connecting to vault.example.org via jdoe@bastion.example.org
+[?] Password for jdoe:
+[?] Select a principal: admin
+[+] Signed ssh_ca_management for admin, valid until 2026-12-02 06:14
+/home/jdoe/.ssh/ssh_ca_management
+$ ssh -J jdoe@bastion.example.org -i ~/.ssh/ssh_ca_management admin@web02.internal.example.org
+```
+
+cash reaches the jump host with `ssh`, so your usual key and agent log you in.
+
+### Use an ssh config
+
+Use this to shorten the `ssh` commands above. One `~/.ssh/config` can hold a server you reach directly, the jump host, and the servers behind it:
+
+```text
+# A server you reach directly
+Host web01.example.org
+    User admin
+    IdentityFile ~/.ssh/ssh_ca_management
+    IdentitiesOnly yes
+
+# The jump host
+Host bastion
+    HostName bastion.example.org
+    User jdoe
+
+# Servers behind the jump host
+Host *.internal.example.org
+    User admin
+    IdentityFile ~/.ssh/ssh_ca_management
+    IdentitiesOnly yes
+    ProxyJump bastion
+```
+
+Then `ssh` needs only the server's name, and `--jump` can take the alias:
+
+```sh
+# After signing directly
+ssh web01.example.org
+
+# Sign through the jump host's alias, then connect through it
+cash sign --address https://vault.example.org --auth-method ldap \
+     --auth-username jdoe --jump bastion \
+     --role ssh_ca_management_role --ca ssh_ca_management
+ssh web02.internal.example.org
+```
+
+cash hands `--jump bastion` to `ssh` unchanged, so the alias's `HostName` and `User` apply. `ssh` loads the certificate from beside each `IdentityFile`, so the config needs no `CertificateFile` line.
 
 ### Save a favourite
 
-Use this the first time, to sign and keep the settings for next time. `cash save` signs as `cash sign` does, then saves the vault as `prod` and the favourite as `mgmt`:
+Use this once you sign with the same CA every day. `cash save` signs as `cash sign` does. Then it saves the vault flags as a vault named `prod`, and the CA, role and principal as a favourite named `mgmt`:
 
 ```console
 $ cash save mgmt --vault prod --address https://vault.example.org \
-       --auth-method ldap --auth-username jdoe --jump bastion \
+       --auth-method ldap --auth-username jdoe \
        --role ssh_ca_management_role --ca ssh_ca_management
-[*] Connecting to vault.example.org via bastion
+[*] Connecting to vault.example.org
 [?] Password for jdoe:
 [?] Select a principal: admin
 [+] Signed ssh_ca_management for admin, valid until 2026-12-02 06:14
@@ -59,7 +131,7 @@ $ cash save mgmt --vault prod --address https://vault.example.org \
 /home/jdoe/.ssh/ssh_ca_management
 ```
 
-Nothing is saved unless the sign succeeds. A second favourite on the same vault needs only its name and CA:
+Add `--jump` to save a vault behind a jump host. Nothing is saved unless the sign succeeds. A second favourite on the same vault needs only its name and CA:
 
 ```sh
 cash save deploy --vault prod --ca ssh_ca_deploy
@@ -72,13 +144,13 @@ After that, the daily run is one command per favourite:
 ```sh
 # Sign one favourite, then connect
 cash sign mgmt
-ssh web01.internal.example.org
+ssh -i ~/.ssh/ssh_ca_management admin@web01.example.org
 
 # Sign several, logging in once per vault
 cash sign mgmt deploy
 
 # Sign and connect in one line, since stdout carries only the key path
-ssh -i "$(cash sign mgmt)" admin@10.0.1.5
+ssh -i "$(cash sign mgmt)" admin@web01.example.org
 ```
 
 `cash sign` does not sign again while a certificate has not expired. It asks for nothing, and still prints the key path. `--force` signs anyway:
@@ -88,6 +160,8 @@ $ cash sign mgmt
 [*] ssh_ca_management is valid for another 9h 12m, not signing
 /home/jdoe/.ssh/ssh_ca_management
 ```
+
+A vault given with `--address` always signs, because cash keeps no record of its CAs.
 
 `cash` on its own lists your favourites, without connecting:
 
@@ -100,30 +174,9 @@ deploy  prod   ssh_ca_deploy      deploy     expired
 
 At a terminal, `cash sign` on its own offers a menu of your favourites. Its last entry leads to menus of vaults, CAs and principals.
 
-### Connect through a jump host
-
-Use this when Vault and your servers are only reachable through a jump host. cash and `ssh` can share one entry in `~/.ssh/config`:
-
-```text
-# The jump host, logged in to with your usual key
-Host bastion
-    HostName bastion.example.org
-    User jdoe
-    IdentityFile ~/.ssh/id_ed25519
-
-# Servers behind the jump host, using the key cash signs
-Host *.internal.example.org
-    User admin
-    IdentityFile ~/.ssh/ssh_ca_management
-    IdentitiesOnly yes
-    ProxyJump bastion
-```
-
-cash hands `--jump bastion` to `ssh` unchanged, so the alias's `HostName`, `User` and `IdentityFile` apply. The key file is named after the CA's mount path. `ssh` finds the certificate beside it as `ssh_ca_management-cert.pub`, so the config needs no `CertificateFile` line.
-
 ### Share a setup
 
-A team shares its vaults and favourites as `cash save` lines in its own docs, and each person runs them once. Leave out what is personal. cash asks for the username when `--auth-username` is not given, and ssh config supplies the jump host's user and key:
+A team shares its vaults and favourites as `cash save` lines in its own docs, and each person runs them once. Leave out what is personal. cash asks for the username when `--auth-username` is not given, and `--jump` without a user logs in to the jump host as your local user, as `ssh` does:
 
 ```sh
 cash save mgmt --vault prod --address https://vault.example.org --auth-method ldap \
@@ -133,23 +186,6 @@ cash save deploy --vault prod --address https://vault.example.org --auth-method 
 ```
 
 The second line finds `prod` already saved with the same settings, and uses it. cash never changes a saved vault, so a `--vault` that names one with other settings is an error.
-
-### Sign without a config file
-
-Use this for a one-off sign, or on a machine with no config. `--address` defines a one-off vault, and the vault flags fill in what the config would:
-
-```sh
-cash sign --address https://vault.example.org \
-     --auth-method ldap --auth-username jdoe \
-     --jump jdoe@bastion.example.org \
-     --role ssh_ca_management_role --principal admin \
-     --ca ssh_ca_management
-
-# With no ssh config entry, name the jump host and key yourself
-ssh -J jdoe@bastion.example.org -i ~/.ssh/ssh_ca_management admin@web01.internal.example.org
-```
-
-At a terminal, `--address` and `--auth-method` are enough, and cash asks for the rest. A one-off vault always signs, because cash keeps no record of its CAs. In PowerShell, end each continued line with a backtick instead of a backslash.
 
 ### Scripts and CI
 
@@ -172,7 +208,7 @@ Run `cash sign --help` for every flag and its default.
 
 ## Configuration
 
-cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows. `cash save` writes `config.json`, and you can also write it by hand. This one has the same Vault twice, through the jump host and on site:
+cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows. `cash save` writes `config.json`, and you can also write it by hand. A vault is one way of reaching one Vault server, so this config has the same Vault twice, directly and through the jump host:
 
 ```json
 {
@@ -182,20 +218,20 @@ cash keeps its files in `~/.cash/`, or `%USERPROFILE%\.cash\` on Windows. `cash 
       "address": "https://vault.example.org",
       "auth_method": "ldap",
       "auth_username": "jdoe",
-      "role": "{mount}_role",
-      "jump": "bastion"
+      "role": "{mount}_role"
     },
-    "prod-onsite": {
+    "prod-jump": {
       "address": "https://vault.example.org",
       "auth_method": "ldap",
       "auth_username": "jdoe",
-      "role": "{mount}_role"
+      "role": "{mount}_role",
+      "jump": "jdoe@bastion.example.org"
     }
   }
 }
 ```
 
-`jump` alone decides the route, so a second route needs a second vault. On site, sign with `cash sign --vault prod-onsite --ca ssh_ca_management`. Both vaults share key files, because their CAs have the same mount paths. In `role`, `{mount}` stands for the mount path, so one setting names the role on every mount.
+`jump` alone decides the route, so a second route needs a second vault. Where Vault is only reachable through the jump host, sign with `cash sign --vault prod-jump --ca ssh_ca_management`. Both vaults share key files, because their CAs have the same mount paths. In `role`, `{mount}` stands for the mount path, so one setting names the role on every mount.
 
 Each vault flag has a key of the same name, with `_` for `-`, and the flag overrides the key for one run. `key_dir` sits at the top level, beside `vaults`. An unknown key is an error that names it. A leading `~` in a path is your home directory, on Windows too. cash adds `known_cas` to each vault it reaches, to tell which CA signed a certificate without connecting.
 
@@ -208,12 +244,12 @@ A key pair goes in `key_dir`, which defaults to `~/.ssh`. It is named after the 
 cash connects to the host in `address`, and through a jump host it is the jump host that looks the name up. If it cannot, as with split DNS, give the address as an IP that the jump host can reach. Then put the name on Vault's certificate in `tls_server_name`:
 
 ```json
-"prod": {
+"prod-jump": {
   "address": "https://10.0.0.10",
   "tls_server_name": "vault.example.org",
   "auth_method": "ldap",
   "auth_username": "jdoe",
-  "jump": "bastion"
+  "jump": "jdoe@bastion.example.org"
 }
 ```
 
