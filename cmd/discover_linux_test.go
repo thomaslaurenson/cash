@@ -465,9 +465,11 @@ func TestPickAtATerminal(t *testing.T) {
 			wantShown: []string{"prod ssh_ca_management, no certificate", "[?] Select a favourite: mgmt"},
 		},
 		{
-			// The certificate signed before the run is in the menu's detail.
+			// The certificate signed before the run is in the menu's detail,
+			// and --force signs again though it has not expired.
 			name: "favourite menu shows the time left", signed: true,
 			favs:      []favourites.Favourite{favMgmt},
+			args:      []string{"--force"},
 			steps:     []step{{"Select a favourite", "\r"}, password},
 			wantKeys:  []string{"ssh_ca_management"},
 			wantShown: []string{"prod ssh_ca_management, 59m left"},

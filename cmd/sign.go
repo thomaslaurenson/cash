@@ -42,10 +42,8 @@ type signRun struct {
 	passwordStdin bool
 	interactive   bool
 
-	// minValid is how long a certificate must have left to be skipped, zero
-	// to always sign, and force signs regardless.
-	minValid time.Duration
-	force    bool
+	// force signs even a target whose certificate has not expired.
+	force bool
 
 	// replace replaces a valid certificate from another CA without asking.
 	replace bool
@@ -334,15 +332,13 @@ func (a *App) caKey(ctx context.Context, r *route, mount string) (ssh.PublicKey,
 // without signing again, and how long it is valid for. When it cannot, why
 // says what stopped it.
 //
-// It can stand when min_valid is set, the run is not forced, and the
-// certificate is for the public key now on disk, was signed by the CA
-// known_cas.json records for t's vault and mount, carries the principal t asks
-// for, and has at least min_valid left. A CA not yet recorded never can, since
-// nothing then says which CA signed the certificate.
+// It can stand when the run is not forced, and the certificate is for the
+// public key now on disk, was signed by the CA known_cas.json records for t's
+// vault and mount, carries the principal t asks for, and has not expired. A CA
+// not yet recorded never can, since nothing then says which CA signed the
+// certificate.
 func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why string) {
 	switch {
-	case s.minValid <= 0:
-		return "", "min_valid is not set"
 	case s.force:
 		return "", "--force"
 	case t.ca == "":
@@ -380,8 +376,8 @@ func (s *signRun) current(t target, v vaultSettings, now time.Time) (valid, why 
 		return "valid until revoked", ""
 	}
 	rest := time.Unix(int64(cert.ValidBefore), 0).Sub(now)
-	if rest < s.minValid {
-		return "", "the certificate has less than min_valid left"
+	if rest <= 0 {
+		return "", "the certificate has expired"
 	}
 	return "valid for another " + timeLeft(rest), ""
 }

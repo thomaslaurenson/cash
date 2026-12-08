@@ -480,9 +480,9 @@ func TestKnownCAs(t *testing.T) {
 	}
 }
 
-// TestMinValid checks a certificate with min_valid left is skipped without
+// TestCurrent checks a certificate that has not expired is skipped without
 // connecting, and each thing that makes it sign again.
-func TestMinValid(t *testing.T) {
+func TestCurrent(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name    string
@@ -492,8 +492,6 @@ func TestMinValid(t *testing.T) {
 	}{
 		{name: "current, skipped"},
 		{name: "--force", args: []string{"--force"}, wantNew: true},
-		{name: "--min-valid 0", args: []string{"--min-valid", "0"}, wantNew: true},
-		{name: "--min-valid above what is left", args: []string{"--min-valid", "2h"}, wantNew: true},
 		{name: "another principal", args: []string{"-n", "deploy"}, wantNew: true},
 		{name: "CA not recorded", wantNew: true, before: func(t *testing.T, home string) {
 			if err := os.Remove(knowncas.Path(home)); err != nil {
@@ -509,7 +507,7 @@ func TestMinValid(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
-			r.write(t, map[string]any{"min_valid": "30m"}, favMgmt)
+			r.write(t, nil, favMgmt)
 			if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 				t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 			}
@@ -534,12 +532,36 @@ func TestMinValid(t *testing.T) {
 	}
 }
 
-// TestMinValidTakesTheLine checks a vault that needs no login still takes its
-// line of stdin, so the next vault reads its own password.
-func TestMinValidTakesTheLine(t *testing.T) {
+// TestCurrentExpired checks a certificate stands until it expires, and not
+// after.
+func TestCurrentExpired(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	r.write(t, map[string]any{"min_valid": "30m"}, favMgmt, favDeploy)
+	r.write(t, nil, favMgmt)
+	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
+		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
+	}
+	known, err := knowncas.Load(knowncas.Path(r.home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &signRun{known: known}
+	tg := target{ca: "ssh_ca_management", principal: "admin", key: filepath.Join(r.home, ".ssh", "ssh_ca_management")}
+	v := vaultSettings{name: "prod"}
+	if _, why := s.current(tg, v, time.Now()); why != "" {
+		t.Errorf("current() now = %q, want it to stand", why)
+	}
+	if _, why := s.current(tg, v, time.Now().Add(2*time.Hour)); why != "the certificate has expired" {
+		t.Errorf("current() after an hour = %q, want it expired", why)
+	}
+}
+
+// TestCurrentTakesTheLine checks a vault that needs no login still takes its
+// line of stdin, so the next vault reads its own password.
+func TestCurrentTakesTheLine(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, nil, favMgmt, favDeploy)
 	if _, stderr, err := runHome(t, r.home, fakePassword+"\n", "mgmt", "--ttl", "1h", "--password-stdin"); err != nil {
 		t.Fatalf("first sign error = %v; stderr:\n%s", err, stderr)
 	}

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/thomaslaurenson/cash/internal/keys"
@@ -42,10 +41,6 @@ type Config struct {
 	// KeyDir is where key pairs and certificates are written. Empty leaves it
 	// to the default.
 	KeyDir string `json:"key_dir,omitempty"`
-
-	// MinValid is how long a certificate must still have left for a run to
-	// skip signing it, as a Go duration such as "1h". Empty always signs.
-	MinValid string `json:"min_valid,omitempty"`
 
 	// Vaults are the vaults, by name.
 	Vaults map[string]Vault `json:"vaults"`
@@ -111,11 +106,6 @@ func Parse(data []byte) (*Config, error) {
 	if len(c.Vaults) == 0 {
 		return nil, errors.New("no vaults")
 	}
-	if c.MinValid != "" {
-		if d, err := time.ParseDuration(c.MinValid); err != nil || d < 0 {
-			return nil, fmt.Errorf("min_valid %q: want a duration, such as 1h", c.MinValid)
-		}
-	}
 	for _, name := range c.Names() {
 		if err := CheckName(name); err != nil {
 			return nil, fmt.Errorf("vault %w", err)
@@ -157,13 +147,6 @@ func (c *Config) Matching(v Vault) []string {
 		}
 	}
 	return names
-}
-
-// MinValidDuration returns min_valid as a duration, or zero when it is not
-// set. Parse has already checked it.
-func (c *Config) MinValidDuration() time.Duration {
-	d, _ := time.ParseDuration(c.MinValid)
-	return d
 }
 
 // Names returns the names of the vaults, sorted.

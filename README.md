@@ -148,9 +148,6 @@ Nothing is saved unless the sign succeeds. After that, the daily run is one word
 cash mgmt
 ssh web01.internal.example.org
 
-# Only ask for a password when less than 2 hours are left
-cash mgmt --min-valid 2h
-
 # Sign and connect in one line
 ssh -i "$(cash mgmt)" admin@10.0.1.5
 
@@ -158,7 +155,7 @@ ssh -i "$(cash mgmt)" admin@10.0.1.5
 cash --vault prod-onsite --ca ssh_ca_management
 ```
 
-With `min_valid` set, a run that finds the certificate still current asks for nothing, and still prints the key path:
+A run that finds the certificate has not expired asks for nothing, and still prints the key path. `--force` signs anyway:
 
 ```console
 $ cash mgmt
@@ -287,7 +284,7 @@ These go on the bare invocation, which signs, and on `cash save`:
 | `--ttl` | Requested lifetime, sent to Vault as given | The role's default |
 | `--key` | Existing private key to sign instead of `<key_dir>/<name>` | |
 | `--new-key` | Generate a fresh key pair before signing | `false` |
-| `--force` | Sign even when the current certificate has `min_valid` left | `false` |
+| `--force` | Sign even when the current certificate has not expired | `false` |
 | `--replace` | Replace a valid certificate signed by a different CA without asking | `false` |
 | `--password-stdin` | Read the password or token from stdin, one line per vault | `false` |
 | `--json` | Print the result as JSON | `false` |
@@ -329,12 +326,11 @@ A vault, in lower case, is an entry in this file: one way of reaching one Vault 
 
 `jump` alone decides the route, so a second route needs a second entry. Both entries reach the same Vault, so their CAs have the same mount paths and they share key files. A certificate signed through either one is used by `ssh`.
 
-Each setting has a key in the config and a flag that overrides it for one run. `key_dir` and `min_valid` sit at the top level of the config, and the rest belong to a vault:
+Each setting has a key in the config and a flag that overrides it for one run. `key_dir` sits at the top level of the config, and the rest belong to a vault:
 
 | Config key | Flag | Default | Use it for |
 |---|---|---|---|
 | `key_dir` | `--key-dir` | `~/.ssh` | Writing key pairs and certificates somewhere else |
-| `min_valid` | `--min-valid` | None: always sign | Skipping the sign while the certificate has at least this long left, such as `1h` |
 | `address` | `--address` | None: required | The Vault URL. cash connects to its host and port on every route |
 | `method` | `--method` | None: required | `ldap`, `userpass` or `token` |
 | `auth_path` | `--auth-path` | The method name | An auth method enabled at a path other than its name |

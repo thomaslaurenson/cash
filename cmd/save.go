@@ -24,7 +24,6 @@ func (a *App) newSaveCmd() *cobra.Command {
 			if err := noEmptyFlags(cmd.Flags()); err != nil {
 				return err
 			}
-			f.minValidSet = cmd.Flags().Changed("min-valid")
 			f.save = args[0]
 			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, nil, reservedNames(cmd.Root()))
 		},

@@ -80,7 +80,6 @@ func NewRootCmd(home string, noColour bool, in *os.File, out, errw io.Writer) *c
 			if err := noEmptyFlags(cmd.Flags()); err != nil {
 				return err
 			}
-			f.minValidSet = cmd.Flags().Changed("min-valid")
 			return a.runSign(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), f, args, reservedNames(cmd.Root()))
 		},
 	}
@@ -178,12 +177,8 @@ type signFlags struct {
 	// invocation.
 	save string
 
-	// minValidSet says whether --min-valid was given, since 0 is a value it
-	// can be given: it turns min_valid off for one run.
-	minValid    time.Duration
-	minValidSet bool
-	force       bool
-	replace     bool
+	force   bool
+	replace bool
 }
 
 func (f *signFlags) register(fl *pflag.FlagSet) {
@@ -196,8 +191,7 @@ func (f *signFlags) register(fl *pflag.FlagSet) {
 	fl.DurationVar(&f.ttl, "ttl", 0, "requested certificate lifetime, such as 8h")
 	fl.StringVar(&f.keyDir, "key-dir", "", "where key pairs and certificates are written")
 	fl.BoolVar(&f.passwordStdin, "password-stdin", false, "read the password or token from stdin, one line per vault")
-	fl.DurationVar(&f.minValid, "min-valid", 0, "skip signing when the current certificate has at least this long left")
-	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has min_valid left")
+	fl.BoolVar(&f.force, "force", false, "sign even when the current certificate has not expired")
 	fl.BoolVar(&f.replace, "replace", false, "replace a valid certificate signed by a different CA without asking")
 	f.vault.register(fl)
 }
