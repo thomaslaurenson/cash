@@ -18,11 +18,11 @@ Why not use the Vault CLI? It can sign a key with `vault write <mount>/sign/<rol
 
 **cash is designed to do exactly what its arguments and config say.** It does not guess a value. It does not try one route to Vault and fall back to another. At a terminal it asks for anything it was not given. Without a terminal, a missing value is an error that names the flag to pass, so a script fails at once instead of hanging.
 
-cash is in development, and no release has been published yet. Signing works today with a config file and favourites, or with a vault given entirely by flags, directly or through a jump host. It is tested on Linux against Vault 2.2.2. At a terminal, cash asks for a favourite, vault, CA, role or principal it was not given, from menus. `--key`, `--new-key` and `--json` are designed but not built yet. Nor are the `ls`, `cas` and `check` commands. This README describes them as they will work. macOS and Windows are untested.
+cash is in development, and no release has been published yet. It is tested on Linux against Vault 2.2.2. macOS and Windows are untested.
 
 ## Installation
 
-cash is a single binary. It runs the first `ssh` on your `PATH`, and only to reach Vault through a jump host. On Windows, that should be the OpenSSH client built into Windows. `cash check` warns when it finds the `ssh` that comes with Git for Windows.
+cash is a single binary. It runs the first `ssh` on your `PATH`, and only to reach Vault through a jump host. On Windows, that should be the OpenSSH client built into Windows.
 
 No release has been published yet. Until the first one, build cash from a clone, which needs the Go version named in `go.mod`:
 
@@ -54,29 +54,27 @@ go install github.com/thomaslaurenson/cash@latest
 
 ## Usage
 
-Run `cash` with the name of a favourite, or name a CA with `--ca`. At a terminal, `cash` on its own offers a menu of your favourites. Its last entry leads to menus of vaults, CAs and principals.
+`cash` on its own lists your favourites and the time each certificate has left. `cash sign` signs: name favourites, or name a CA with `--ca`. At a terminal, `cash sign` on its own offers a menu of your favourites. Its last entry leads to menus of vaults, CAs and principals.
 
 ```sh
-cash                      # choose a favourite, or a vault, CA and principal, then sign
-cash mgmt                 # sign the favourite named "mgmt"
-cash mgmt deploy          # sign several favourites, logging in once per vault
-cash --vault prod --ca ssh_ca_management              # sign with a CA on a configured vault
-cash --address https://vault.example.org --auth-method ldap --ca ssh_ca_management   # a one-off vault, no config
+cash                      # list the favourites and the time each certificate has left
+cash sign                 # choose a favourite, or a vault, CA and principal, then sign
+cash sign mgmt            # sign the favourite named "mgmt"
+cash sign mgmt deploy     # sign several favourites, logging in once per vault
+cash sign --vault prod --ca ssh_ca_management         # sign with a CA on a configured vault
+cash sign --address https://vault.example.org --auth-method ldap --ca ssh_ca_management   # a one-off vault, no config
 
 cash save mgmt --vault prod --ca ssh_ca_management    # sign, then save the target as the favourite "mgmt"
 cash save mgmt --address https://vault.example.org --auth-method ldap --ca ssh_ca_management   # the same, saving the vault too
-cash ls                   # list local certificates and the time they have left
-cash ls --short           # certificate names only
-cash cas                  # list what each vault offers (logs in)
-cash cas --vault prod     # the same, for one vault
-cash check                # check the config, ssh, and that each vault is reachable
 cash version              # print the version
 cash completion bash      # print a completion script
 ```
 
-A target is what cash signs for: a favourite, or a CA on a vault. A bare argument is always a favourite. A name that is not one is an error listing your favourites, and is not tried as a CA. A CA is named by its mount path, exactly as Vault shows it, such as `ssh_ca_management`. `--vault` names the configured vault that the `--ca` targets are on.
+`cash sign` does not sign again while a certificate has not expired. It skips that target without connecting, and still prints its key path. `--force` signs anyway.
 
-stdout carries a private key path for every target, whether cash signed it or found it still current. That is what makes `ssh -i "$(cash mgmt)" host` work. Prompts and progress go to stderr.
+A target is what cash signs for: a favourite, or a CA on a vault. An argument to `cash sign` is always a favourite. A name that is not one is an error listing your favourites, and is not tried as a CA. A CA is named by its mount path, exactly as Vault shows it, such as `ssh_ca_management`. `--vault` names the configured vault that the `--ca` targets are on.
+
+stdout carries a private key path for every target, whether cash signed it or found its certificate had not expired. That is what makes `ssh -i "$(cash sign mgmt)" host` work. Prompts and progress go to stderr.
 
 ### Sign through a jump host
 
@@ -100,7 +98,7 @@ Host *.internal.example.org
 Sign through the alias, then connect through it:
 
 ```console
-$ cash --address https://vault.example.org \
+$ cash sign --address https://vault.example.org \
        --auth-method ldap --auth-username jdoe --jump bastion \
        --role '{mount}_role' --ca ssh_ca_management
 [*] Connecting to vault.example.org via bastion
@@ -121,7 +119,7 @@ The key file takes the CA's mount path as its name, and the certificate is writt
 
 ### Every day, with a config file
 
-Save a vault and a favourite on it with one `cash save` line. It signs as `cash` does. Then it saves `--address` and the vault flags as the vault `prod` in `~/.cash/config.json`, and the CA, role and principal as the favourite `mgmt`:
+Save a vault and a favourite on it with one `cash save` line. It signs as `cash sign` does. Then it saves `--address` and the vault flags as the vault `prod` in `~/.cash/config.json`, and the CA, role and principal as the favourite `mgmt`:
 
 ```console
 $ cash save mgmt --vault prod --address https://vault.example.org \
@@ -142,34 +140,34 @@ A favourite on a vault already in the config needs only the vault's name:
 cash save deploy --vault prod --ca ssh_ca_deploy
 ```
 
-Nothing is saved unless the sign succeeds. After that, the daily run is one word:
+Nothing is saved unless the sign succeeds. After that, the daily run is one command:
 
 ```sh
-cash mgmt
+cash sign mgmt
 ssh web01.internal.example.org
 
 # Sign and connect in one line
-ssh -i "$(cash mgmt)" admin@10.0.1.5
+ssh -i "$(cash sign mgmt)" admin@10.0.1.5
 
 # On site, where Vault is reachable without the jump host
-cash --vault prod-onsite --ca ssh_ca_management
+cash sign --vault prod-onsite --ca ssh_ca_management
 ```
 
 A run that finds the certificate has not expired asks for nothing, and still prints the key path. `--force` signs anyway:
 
 ```console
-$ cash mgmt
+$ cash sign mgmt
 [*] ssh_ca_management is valid for another 9h 12m, not signing
 /home/jdoe/.ssh/ssh_ca_management
 ```
 
-`cash ls` shows the certificates you hold:
+`cash` on its own lists your favourites, without connecting:
 
 ```console
-$ cash ls
-NAME               PRINCIPALS  EXPIRES
-ssh_ca_management  admin       11h 42m
-ssh_ca_deploy      deploy      expired
+$ cash
+NAME    VAULT  CA                 PRINCIPAL  CERTIFICATE
+mgmt    prod   ssh_ca_management  admin      9h 12m left
+deploy  prod   ssh_ca_deploy      deploy     expired
 ```
 
 With one vault configured, you can leave out `--vault` at a terminal, and cash says which vault it used. A script always names it.
@@ -191,10 +189,10 @@ Without `--auth-username` in the lines, cash asks for it at every sign. To save 
 
 ### Without a config file
 
-`--address` defines a one-off vault, and the other flags fill in what the config would. The flags match the config keys, so `--tls-server-name` sets `tls_server_name`. Favourites need a configured vault, and so does `--vault`, so on a plain `cash` run they are errors with `--address`. `cash save` keeps the vault in the config instead (see Share a setup).
+`--address` defines a one-off vault, and the other flags fill in what the config would. The flags match the config keys, so `--tls-server-name` sets `tls_server_name`. Favourites need a configured vault, and so does `--vault`, so on `cash sign` they are errors with `--address`. `cash save` keeps the vault in the config instead (see Share a setup).
 
 ```sh
-cash --address https://vault.example.org \
+cash sign --address https://vault.example.org \
      --auth-method ldap --auth-username jdoe \
      --jump jdoe@bastion.example.org \
      --role ssh_ca_management_role --principal admin \
@@ -207,7 +205,7 @@ ssh -J jdoe@bastion.example.org -i ~/.ssh/ssh_ca_management admin@web01.internal
 In PowerShell, end each continued line with a backtick:
 
 ```powershell
-cash --address https://vault.example.org `
+cash sign --address https://vault.example.org `
      --auth-method ldap --auth-username jdoe `
      --jump jdoe@bastion.example.org `
      --role ssh_ca_management_role --principal admin `
@@ -216,7 +214,7 @@ cash --address https://vault.example.org `
 ssh -J jdoe@bastion.example.org -i $HOME\.ssh\ssh_ca_management admin@web01.internal.example.org
 ```
 
-The smallest run is `cash --address https://vault.example.org --auth-method ldap`. At a terminal it asks for the username and password, then offers menus for the CA, role and principal. Without a config file, these are the arguments you must give:
+The smallest run is `cash sign --address https://vault.example.org --auth-method ldap`. At a terminal it asks for the username and password, then offers menus for the CA, role and principal. Without a config file, these are the arguments you must give:
 
 | When | You must give |
 |---|---|
@@ -229,51 +227,37 @@ The smallest run is `cash --address https://vault.example.org --auth-method ldap
 
 Without a terminal, cash does not prompt. It does not choose either, even when there is a single option. A script that works today then keeps doing the same thing the day a vault gains a second role. Anything cash would have asked for is an error naming the flag that supplies it.
 
-Pipe the password with `--password-stdin`, and use `--json` for output a script can parse:
+Pipe the password with `--password-stdin`. stdout carries only the key path:
 
 ```sh
-printf '%s\n' "$VAULT_PASS" | cash --address https://vault.example.org \
+printf '%s\n' "$VAULT_PASS" | cash sign --address https://vault.example.org \
      --auth-method ldap --auth-username jdoe --password-stdin \
      --role ssh_ca_management_role --principal admin \
-     --json --ca ssh_ca_management
+     --ca ssh_ca_management
 ```
 
 In CI, pipe a token instead. cash uses a token you supply as it is, and does not revoke it:
 
 ```sh
-printf '%s\n' "$VAULT_TOKEN" | cash --address https://vault.example.org \
+printf '%s\n' "$VAULT_TOKEN" | cash sign --address https://vault.example.org \
      --auth-method token --password-stdin \
      --role ssh_ca_deploy_role --principal deploy \
-     --json --ca ssh_ca_deploy
+     --ca ssh_ca_deploy
 ```
 
 cash reads no environment variables for its settings, including the Vault CLI's `VAULT_ADDR` and `VAULT_TOKEN`. A variable left set for another tool cannot redirect a login or supply a token. To use one, pipe it as above. The one variable cash reads is `NO_COLOR`, which turns off the colour in its menus and changes nothing else.
-
-`--json` prints an array with one object per target, in target order:
-
-| Field | Holds |
-|---|---|
-| `vault` | The vault's name in the config, or the address of a one-off vault |
-| `ca` | The CA's mount path |
-| `role` | The role it signed with |
-| `principal` | The principal the certificate was signed for |
-| `key` | The private key path |
-| `certificate` | The certificate path |
-| `valid_after`, `valid_before` | When the certificate is valid, as RFC 3339 times |
-| `signed` | Whether this run signed it, rather than finding it still current |
-| `error` | Why the target failed, on a target that did |
 
 With several targets, a failure on one does not stop the others. The targets that succeeded still print their key paths, and the exit code is 1:
 
 | Exit code | Meaning |
 |---|---|
-| 0 | Success, including a target skipped as still current |
+| 0 | Success, including a target skipped because its certificate had not expired |
 | 1 | Any failure, with a `[!]` line on stderr, or a menu you backed out of |
 | 130 | Interrupted |
 
 ### Flags
 
-These go on the bare invocation, which signs, and on `cash save`:
+These go on `cash sign` and `cash save`:
 
 | Flag | Description | Default |
 |---|---|---|
@@ -282,20 +266,11 @@ These go on the bare invocation, which signs, and on `cash save`:
 | `--principal`, `-n` | Principal to sign for, one per certificate | Chosen from the role at a terminal |
 | `--role` | Role to sign with, where `{mount}` stands for the mount path | The vault's `role`, else chosen at a terminal |
 | `--ttl` | Requested lifetime, sent to Vault as given | The role's default |
-| `--key` | Existing private key to sign instead of `<key_dir>/<name>` | |
-| `--new-key` | Generate a fresh key pair before signing | `false` |
 | `--force` | Sign even when the current certificate has not expired | `false` |
 | `--replace` | Replace a valid certificate signed by a different CA without asking | `false` |
 | `--password-stdin` | Read the password or token from stdin, one line per vault | `false` |
-| `--json` | Print the result as JSON | `false` |
 
-Each vault setting also has a flag, listed under Configuration. `--principal`, `--role` and `--ttl` apply to every target in a run. `--key` needs exactly one target, and `cash save` signs exactly one.
-
-| Command | Flag | Description |
-|---|---|---|
-| `ls` | `--short`, `-s` | Print certificate names only |
-| `cas` | `--short`, `-s` | Print CA names only |
-| all | `--debug` | Write diagnostics to stderr |
+Each vault setting also has a flag, listed under Configuration. `--principal`, `--role` and `--ttl` apply to every target in a run, and `cash save` signs exactly one. Every command takes `--debug`, which writes diagnostics to stderr.
 
 ## Configuration
 
