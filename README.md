@@ -61,10 +61,10 @@ cash                      # choose a favourite, or a vault, CA and principal, th
 cash mgmt                 # sign the favourite named "mgmt"
 cash mgmt deploy          # sign several favourites, logging in once per vault
 cash --vault prod --ca ssh_ca_management              # sign with a CA on a configured vault
-cash --address https://vault.example.org --method ldap --ca ssh_ca_management   # a one-off vault, no config
+cash --address https://vault.example.org --auth-method ldap --ca ssh_ca_management   # a one-off vault, no config
 
 cash save mgmt --vault prod --ca ssh_ca_management    # sign, then save the target as the favourite "mgmt"
-cash save mgmt --address https://vault.example.org --method ldap --ca ssh_ca_management   # the same, saving the vault too
+cash save mgmt --address https://vault.example.org --auth-method ldap --ca ssh_ca_management   # the same, saving the vault too
 cash ls                   # list local certificates and the time they have left
 cash ls --short           # certificate names only
 cash cas                  # list what each vault offers (logs in)
@@ -101,7 +101,7 @@ Sign through the alias, then connect through it:
 
 ```console
 $ cash --address https://vault.example.org \
-       --method ldap --username jdoe --jump bastion \
+       --auth-method ldap --auth-username jdoe --jump bastion \
        --role '{mount}_role' --ca ssh_ca_management
 [*] Connecting to vault.example.org via bastion
 [?] Password for jdoe:
@@ -125,7 +125,7 @@ Save a vault and a favourite on it with one `cash save` line. It signs as `cash`
 
 ```console
 $ cash save mgmt --vault prod --address https://vault.example.org \
-       --method ldap --username jdoe --jump bastion \
+       --auth-method ldap --auth-username jdoe --jump bastion \
        --role ssh_ca_management_role --ca ssh_ca_management
 [*] Connecting to vault.example.org via bastion
 [?] Password for jdoe:
@@ -176,18 +176,18 @@ With one vault configured, you can leave out `--vault` at a terminal, and cash s
 
 ### Share a setup
 
-A team shares its vaults and favourites as `cash save` lines in its own docs, and each person runs them once. Leave out what is personal. cash asks for the username when `--username` is not given, and ssh config supplies the user and key for the jump host:
+A team shares its vaults and favourites as `cash save` lines in its own docs, and each person runs them once. Leave out what is personal. cash asks for the username when `--auth-username` is not given, and ssh config supplies the user and key for the jump host:
 
 ```sh
-cash save mgmt --vault prod --address https://vault.example.org --method ldap \
+cash save mgmt --vault prod --address https://vault.example.org --auth-method ldap \
      --jump bastion.example.org --role ssh_ca_management_role --ca ssh_ca_management
-cash save deploy --vault prod --address https://vault.example.org --method ldap \
+cash save deploy --vault prod --address https://vault.example.org --auth-method ldap \
      --jump bastion.example.org --role ssh_ca_deploy_role --ca ssh_ca_deploy
 ```
 
 Both lines give `prod` the same settings, so the second uses the vault the first saved. cash never changes a vault in the config, so a `--vault` that names one with other settings is an error. Without `--vault`, cash uses the vault that has the same settings, or adds one named after the favourite. `--role` is saved with the favourite rather than the vault, so a vault's own `role` setting does not count.
 
-Without `--username` in the lines, cash asks for it at every sign. To save it with the vault, add `--username` to every line.
+Without `--auth-username` in the lines, cash asks for it at every sign. To save it with the vault, add `--auth-username` to every line.
 
 ### Without a config file
 
@@ -195,7 +195,7 @@ Without `--username` in the lines, cash asks for it at every sign. To save it wi
 
 ```sh
 cash --address https://vault.example.org \
-     --method ldap --username jdoe \
+     --auth-method ldap --auth-username jdoe \
      --jump jdoe@bastion.example.org \
      --role ssh_ca_management_role --principal admin \
      --ca ssh_ca_management
@@ -208,7 +208,7 @@ In PowerShell, end each continued line with a backtick:
 
 ```powershell
 cash --address https://vault.example.org `
-     --method ldap --username jdoe `
+     --auth-method ldap --auth-username jdoe `
      --jump jdoe@bastion.example.org `
      --role ssh_ca_management_role --principal admin `
      --ca ssh_ca_management
@@ -216,14 +216,14 @@ cash --address https://vault.example.org `
 ssh -J jdoe@bastion.example.org -i $HOME\.ssh\ssh_ca_management admin@web01.internal.example.org
 ```
 
-The smallest run is `cash --address https://vault.example.org --method ldap`. At a terminal it asks for the username and password, then offers menus for the CA, role and principal. Without a config file, these are the arguments you must give:
+The smallest run is `cash --address https://vault.example.org --auth-method ldap`. At a terminal it asks for the username and password, then offers menus for the CA, role and principal. Without a config file, these are the arguments you must give:
 
 | When | You must give |
 |---|---|
-| Always | `--address` and `--method` |
+| Always | `--address` and `--auth-method` |
 | Vault is behind a jump host | `--jump` |
 | The address is an IP, or a name not on Vault's certificate | `--tls-server-name`, with the name the certificate carries |
-| No terminal, as in scripts and Ansible | `--ca`, `--role`, `--principal` and `--password-stdin`, plus `--username` for `ldap` or `userpass` |
+| No terminal, as in scripts and Ansible | `--ca`, `--role`, `--principal` and `--password-stdin`, plus `--auth-username` for `ldap` or `userpass` |
 
 ### Scripts and Ansible
 
@@ -233,7 +233,7 @@ Pipe the password with `--password-stdin`, and use `--json` for output a script 
 
 ```sh
 printf '%s\n' "$VAULT_PASS" | cash --address https://vault.example.org \
-     --method ldap --username jdoe --password-stdin \
+     --auth-method ldap --auth-username jdoe --password-stdin \
      --role ssh_ca_management_role --principal admin \
      --json --ca ssh_ca_management
 ```
@@ -242,7 +242,7 @@ In CI, pipe a token instead. cash uses a token you supply as it is, and does not
 
 ```sh
 printf '%s\n' "$VAULT_TOKEN" | cash --address https://vault.example.org \
-     --method token --password-stdin \
+     --auth-method token --password-stdin \
      --role ssh_ca_deploy_role --principal deploy \
      --json --ca ssh_ca_deploy
 ```
@@ -309,15 +309,15 @@ A vault, in lower case, is an entry in this file: one way of reaching one Vault 
   "vaults": {
     "prod": {
       "address": "https://vault.example.org",
-      "method": "ldap",
-      "username": "jdoe",
+      "auth_method": "ldap",
+      "auth_username": "jdoe",
       "role": "{mount}_role",
       "jump": "bastion"
     },
     "prod-onsite": {
       "address": "https://vault.example.org",
-      "method": "ldap",
-      "username": "jdoe",
+      "auth_method": "ldap",
+      "auth_username": "jdoe",
       "role": "{mount}_role"
     }
   }
@@ -332,9 +332,9 @@ Each setting has a key in the config and a flag that overrides it for one run. `
 |---|---|---|---|
 | `key_dir` | `--key-dir` | `~/.ssh` | Writing key pairs and certificates somewhere else |
 | `address` | `--address` | None: required | The Vault URL. cash connects to its host and port on every route |
-| `method` | `--method` | None: required | `ldap`, `userpass` or `token` |
+| `auth_method` | `--auth-method` | None: required | `ldap`, `userpass` or `token` |
 | `auth_path` | `--auth-path` | The method name | An auth method enabled at a path other than its name |
-| `username` | `--username` | Asked for | The login name for `ldap` and `userpass` |
+| `auth_username` | `--auth-username` | Asked for | The login name for `ldap` and `userpass` |
 | `ca_cert` | `--ca-cert` | The system trust store | A Vault whose TLS certificate is signed by a private CA, given as a PEM file |
 | `tls_server_name` | `--tls-server-name` | The host in `address` | An address the TLS certificate does not carry, such as an IP |
 | `role` | `--role` | Chosen from the mount's roles at a terminal | Naming the role on every mount. `{mount}_role` gives `ssh_ca_management_role` |
@@ -351,8 +351,8 @@ cash always connects to the host in `address`, and through a jump host it is the
 "prod": {
   "address": "https://10.0.0.10",
   "tls_server_name": "vault.example.org",
-  "method": "ldap",
-  "username": "jdoe",
+  "auth_method": "ldap",
+  "auth_username": "jdoe",
   "jump": "bastion"
 }
 ```

@@ -303,9 +303,9 @@ func (s *signRun) check() error {
 			continue
 		}
 		if v.name == "" {
-			return errors.New("stdin is not a terminal, so pass --username")
+			return errors.New("stdin is not a terminal, so pass --auth-username")
 		}
-		return fmt.Errorf("stdin is not a terminal, so pass --username, or set username for vault %q", v.name)
+		return fmt.Errorf("stdin is not a terminal, so pass --auth-username, or set auth_username for vault %q", v.name)
 	}
 	if !s.passwordStdin {
 		return errors.New("stdin is not a terminal, so pass --password-stdin")
@@ -411,9 +411,9 @@ func (s *signRun) settings(name string, cv config.Vault) vaultSettings {
 		address:       cv.Address,
 		caCertPath:    expandHome(s.home, cv.CACert),
 		tlsServerName: cv.TLSServerName,
-		method:        cv.Method,
-		authPath:      firstSet(cv.AuthPath, cv.Method),
-		username:      cv.Username,
+		method:        cv.AuthMethod,
+		authPath:      firstSet(cv.AuthPath, cv.AuthMethod),
+		username:      cv.AuthUsername,
 		role:          cv.Role,
 		jump:          cv.Jump,
 		jumpKey:       expandHome(s.home, cv.JumpKey),
@@ -430,9 +430,9 @@ func overlay(cv config.Vault, f vaultFlags) config.Vault {
 		}
 	}
 	set(&cv.Address, f.address)
-	set(&cv.Method, f.method)
+	set(&cv.AuthMethod, f.authMethod)
 	set(&cv.AuthPath, f.authPath)
-	set(&cv.Username, f.username)
+	set(&cv.AuthUsername, f.authUsername)
 	set(&cv.CACert, f.caCert)
 	set(&cv.TLSServerName, f.tlsServerName)
 	set(&cv.Jump, f.jump)

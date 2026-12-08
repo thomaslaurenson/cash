@@ -36,7 +36,7 @@ func newRig(t *testing.T) *rig {
 	r.dev.password = devPassword
 	entry := func(f *fakeVault) map[string]any {
 		addr, caCert := startVault(t, f)
-		return map[string]any{"address": addr, "ca_cert": caCert, "method": "userpass", "username": fakeUser}
+		return map[string]any{"address": addr, "ca_cert": caCert, "auth_method": "userpass", "auth_username": fakeUser}
 	}
 	r.vaults = map[string]map[string]any{"prod": entry(r.prod), "dev": entry(r.dev)}
 	r.vaults["prod"]["role"] = "{mount}_role"
@@ -240,7 +240,7 @@ func TestSignConfiguredRejects(t *testing.T) {
 		{name: "empty flag", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt", "--jump", ""},
 			want: "--jump is empty"},
 		{name: "no username for the vault", favs: []favourites.Favourite{favMgmt}, args: []string{"mgmt"},
-			broken: "username", want: `set username for vault "prod"`},
+			broken: "auth_username", want: `set auth_username for vault "prod"`},
 		{name: "config with an unknown key", args: []string{"mgmt"}, broken: "key", want: `unknown key "rol"`},
 		{name: "nothing named", args: nil, want: "name a favourite, or pass --ca"},
 	}
@@ -252,8 +252,8 @@ func TestSignConfiguredRejects(t *testing.T) {
 				delete(r.vaults, "dev")
 			}
 			switch tc.broken {
-			case "username":
-				delete(r.vaults["prod"], "username")
+			case "auth_username":
+				delete(r.vaults["prod"], "auth_username")
 			case "key":
 				r.vaults["prod"]["rol"] = "x"
 			}
@@ -293,7 +293,7 @@ func TestSignOneOffRejects(t *testing.T) {
 			t.Parallel()
 			args := tc.args
 			if tc.name != "no config and no address" {
-				args = append([]string{"--address", "https://vault.example.org", "--method", "token"}, args...)
+				args = append([]string{"--address", "https://vault.example.org", "--auth-method", "token"}, args...)
 			}
 			_, _, err := runWith(t, "", signCmd(args)...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -455,7 +455,7 @@ func TestKnownCAs(t *testing.T) {
 		t.Fatalf("sign error = %v; stderr:\n%s", err, stderr)
 	}
 	addr, caCert := startVault(t, r.prod)
-	args := []string{"sign", "--address", addr, "--ca-cert", caCert, "--method", "userpass", "--username", fakeUser,
+	args := []string{"sign", "--address", addr, "--ca-cert", caCert, "--auth-method", "userpass", "--auth-username", fakeUser,
 		"--role", "signer", "-n", "admin", "--ca", "team/infra", "--ca", "ssh_ca_nope", "--password-stdin"}
 	if _, _, err := runHome(t, r.home, fakePassword+"\n", args...); err == nil {
 		t.Fatal("sign with a missing CA error = nil, want exit code 1")

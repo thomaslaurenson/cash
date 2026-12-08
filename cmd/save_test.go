@@ -25,7 +25,7 @@ func TestSaveVault(t *testing.T) {
 	t.Parallel()
 	f := newFakeVault(t)
 	addr, caCert := startVault(t, f)
-	want := config.Vault{Address: addr, CACert: caCert, Method: config.MethodUserpass, Username: fakeUser}
+	want := config.Vault{Address: addr, CACert: caCert, AuthMethod: config.MethodUserpass, AuthUsername: fakeUser}
 
 	tests := []struct {
 		name string
@@ -104,7 +104,7 @@ func TestSaveVaultConfigured(t *testing.T) {
 	prod := r.vaults["prod"]
 
 	args := []string{"save", "mgmt", "--address", prod["address"].(string), "--ca-cert", prod["ca_cert"].(string),
-		"--method", "userpass", "--username", fakeUser, "-n", "admin", "--ca", "ssh_ca_management",
+		"--auth-method", "userpass", "--auth-username", fakeUser, "-n", "admin", "--ca", "ssh_ca_management",
 		"--password-stdin"}
 	_, stderr, err := runHome(t, r.home, fakePassword+"\n", args...)
 	if err != nil {
@@ -168,7 +168,7 @@ func TestSaveVaultRejects(t *testing.T) {
 				user = tc.user
 			}
 			args := append([]string{"save", tc.fav, "--address", prod["address"].(string),
-				"--ca-cert", prod["ca_cert"].(string), "--method", "userpass", "--username", user,
+				"--ca-cert", prod["ca_cert"].(string), "--auth-method", "userpass", "--auth-username", user,
 				"-n", "admin", "--ca", "ssh_ca_management", "--password-stdin"}, tc.extra...)
 			_, _, err := runHome(t, r.home, fakePassword+"\n", args...)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

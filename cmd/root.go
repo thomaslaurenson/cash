@@ -140,9 +140,9 @@ func terminalSize(w io.Writer) ui.Size {
 // vaultFlags are the flags named after a vault's settings.
 type vaultFlags struct {
 	address       string
-	method        string
+	authMethod    string
 	authPath      string
-	username      string
+	authUsername  string
 	caCert        string
 	tlsServerName string
 	jump          string
@@ -151,9 +151,9 @@ type vaultFlags struct {
 
 func (f *vaultFlags) register(fl *pflag.FlagSet) {
 	fl.StringVar(&f.address, "address", "", "vault URL, defining a one-off vault")
-	fl.StringVar(&f.method, "method", "", "auth method: ldap, userpass or token")
+	fl.StringVar(&f.authMethod, "auth-method", "", "auth method: ldap, userpass or token")
 	fl.StringVar(&f.authPath, "auth-path", "", "path the auth method is enabled at")
-	fl.StringVar(&f.username, "username", "", "login name for ldap and userpass")
+	fl.StringVar(&f.authUsername, "auth-username", "", "login name for ldap and userpass")
 	fl.StringVar(&f.caCert, "ca-cert", "", "PEM file of the CA that signed Vault's TLS certificate")
 	fl.StringVar(&f.tlsServerName, "tls-server-name", "", "name Vault's TLS certificate is checked against")
 	fl.StringVar(&f.jump, "jump", "", "ssh destination of the jump host, which every connection then goes through")
@@ -163,7 +163,7 @@ func (f *vaultFlags) register(fl *pflag.FlagSet) {
 // anySet reports whether any flag that changes a configured vault was given.
 // --address is not one: it defines a one-off vault instead.
 func (f vaultFlags) anySet() bool {
-	return f.method != "" || f.authPath != "" || f.username != "" || f.caCert != "" ||
+	return f.authMethod != "" || f.authPath != "" || f.authUsername != "" || f.caCert != "" ||
 		f.tlsServerName != "" || f.jump != "" || f.jumpKey != ""
 }
 

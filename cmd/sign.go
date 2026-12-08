@@ -41,7 +41,7 @@ func (a *App) newSignCmd() *cobra.Command {
   cash sign --vault prod --ca ssh_ca_management
 
   # Sign with a one-off vault given by flags, with no config
-  cash sign --address https://vault.example.org --method ldap --ca ssh_ca_management`,
+  cash sign --address https://vault.example.org --auth-method ldap --ca ssh_ca_management`,
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: a.completeFavourites,
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -175,7 +175,7 @@ func TestDiscoverColour(t *testing.T) {
 			f := newFakeVault(t)
 			addr, ca := startVault(t, f)
 			args := fill([]string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "KEYS",
-				"--method", "userpass", "--username", fakeUser, "--role", "signer", "-n", "admin"},
+				"--auth-method", "userpass", "--auth-username", fakeUser, "--role", "signer", "-n", "admin"},
 				addr, ca, t.TempDir())
 			steps := []step{{"Password for jdoe: ", fakePassword + "\r"}, {"Select a CA", "manage\r"}}
 
@@ -199,7 +199,7 @@ func TestDiscoverAtATerminal(t *testing.T) {
 	t.Parallel()
 	password := step{"Password for jdoe: ", fakePassword + "\r"}
 	login := []string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "KEYS",
-		"--method", "userpass", "--username", fakeUser}
+		"--auth-method", "userpass", "--auth-username", fakeUser}
 	tests := []struct {
 		name       string
 		listRoles  bool
@@ -344,7 +344,7 @@ func TestDiscoverFails(t *testing.T) {
 	t.Parallel()
 	password := step{"Password for jdoe: ", fakePassword + "\r"}
 	login := []string{"--address", "VAULT", "--ca-cert", "CAFILE", "--key-dir", "KEYS",
-		"--method", "userpass", "--username", fakeUser}
+		"--auth-method", "userpass", "--auth-username", fakeUser}
 	tests := []struct {
 		name       string
 		listRoles  bool

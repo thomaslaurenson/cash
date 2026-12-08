@@ -27,7 +27,7 @@ const DirName = ".cash"
 
 const filename = "config.json"
 
-// Auth methods, as the method setting names them.
+// Auth methods, as the auth_method setting names them.
 const (
 	MethodLDAP     = "ldap"
 	MethodUserpass = "userpass"
@@ -50,9 +50,9 @@ type Config struct {
 // and the route there.
 type Vault struct {
 	Address       string `json:"address"`
-	Method        string `json:"method"`
+	AuthMethod    string `json:"auth_method"`
 	AuthPath      string `json:"auth_path,omitempty"`
-	Username      string `json:"username,omitempty"`
+	AuthUsername  string `json:"auth_username,omitempty"`
 	CACert        string `json:"ca_cert,omitempty"`
 	TLSServerName string `json:"tls_server_name,omitempty"`
 
@@ -181,12 +181,12 @@ func (v Vault) Check(name func(string) string) error {
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return fmt.Errorf("%s %q: want an http or https URL with a host", name("address"), v.Address)
 	}
-	switch v.Method {
+	switch v.AuthMethod {
 	case MethodLDAP, MethodUserpass, MethodToken:
 	case "":
-		return fmt.Errorf("%s is required: ldap, userpass or token", name("method"))
+		return fmt.Errorf("%s is required: ldap, userpass or token", name("auth_method"))
 	default:
-		return fmt.Errorf("%s %q: want ldap, userpass or token", name("method"), v.Method)
+		return fmt.Errorf("%s %q: want ldap, userpass or token", name("auth_method"), v.AuthMethod)
 	}
 	// Without a jump host the key would be ignored and the run would connect
 	// directly, which a person who named a jump key did not ask for.
