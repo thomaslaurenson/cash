@@ -8,7 +8,7 @@ on:
       - go.mod
       - go.sum
       - Makefile
-      - .goreleaser*.yml
+      - ".goreleaser*.yml"
       - .gpipe.yml
 
 concurrency:

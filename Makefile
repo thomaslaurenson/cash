@@ -3,6 +3,7 @@ SHELL := /bin/bash
 BINARY  := cash
 MODULE  := github.com/thomaslaurenson/cash
 VERSION := $(shell git describe --tags --always --dirty --match 'v*' 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X $(MODULE)/cmd.Version=$(VERSION)
 
 # goimports formats exactly as gofmt does and groups imports as well, which
 # gofmt will not do: it sorts every import into one alphabetical block.
@@ -17,65 +18,67 @@ help: ## Show this help message
 
 .PHONY: build
 build: ## Build the binary for the current platform
-	go build -ldflags="-s -w -X $(MODULE)/cmd.Version=$(VERSION)" -o dist/$(BINARY) .
+	@go build -ldflags="$(LDFLAGS)" -o dist/$(BINARY) .
+	@printf '[*] built dist/%s (version %s)\n' "$(BINARY)" "$(VERSION)"
 
 .PHONY: snapshot
-snapshot: ## Build binaries for every platform with goreleaser
-	goreleaser build --snapshot --clean
+snapshot: ## Build snapshot binaries with goreleaser, as release.yml would
+	@goreleaser build --snapshot --clean
 
 ##@ TEST
 
 .PHONY: test
-test: ## Run all tests with the race detector
-	go test -race -count=1 ./...
+test: ## Run tests with the race detector
+	@go test -race -count=1 ./...
 
 .PHONY: test_integration
 test_integration: ## Run the integration tests, which need a real Vault
-	go test -race -count=1 -tags=integration ./...
+	@go test -race -count=1 -tags=integration ./...
 
 .PHONY: test_coverage
-test_coverage: ## Report test coverage over the internal packages
-	go test -race -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=coverage.out ./...
-	go tool cover -func=coverage.out
-	rm coverage.out
+test_coverage: ## Run tests with a coverage report (internal/ only; cmd/ is wiring)
+	@go test -race -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=coverage.out ./...
+	@go tool cover -func=coverage.out
+	@rm coverage.out
 
 ##@ LINT
 
 .PHONY: format
-format: ## Format Go source files and group their imports
-	$(GOIMPORTS) -w .
+format: ## Format all Go source and group imports
+	@$(GOIMPORTS) -w .
 
 .PHONY: check_format
-check_format: ## Fail if any Go source file is unformatted or has ungrouped imports
-	out="$$($(GOIMPORTS) -l .)"; \
+check_format: ## Fail if any file needs formatting
+	@out="$$($(GOIMPORTS) -l .)"; \
 	test -z "$$out" || { printf 'Unformatted Go files:\n%s\n' "$$out" >&2; exit 1; }
 
 .PHONY: check_mod
-check_mod: ## Fail if go.mod or go.sum is untidy
-	go mod tidy
-	git diff --exit-code go.mod go.sum
+check_mod: ## Fail if go.mod/go.sum are not tidy
+	@go mod tidy
+	@git diff --exit-code -- go.mod go.sum || \
+	  { printf 'go.mod/go.sum not tidy; commit the diff\n' >&2; exit 1; }
 
 .PHONY: vet
-vet: ## Run go vet, including the build-tagged integration tests
-	go vet ./...
-	go vet -tags=integration ./...
+vet: ## Run go vet, including the integration-tagged files
+	@go vet ./...
+	@go vet -tags=integration ./...
 
 .PHONY: check_cross
-check_cross: ## Type-check the platform-specific files CI never builds
-	GOOS=windows go vet ./...
-	GOOS=darwin go vet ./...
+check_cross: ## Type-check the windows and darwin builds
+	@GOOS=windows go vet ./...
+	@GOOS=darwin go vet ./...
 
 .PHONY: check_all
-check_all: check_format check_mod vet check_cross ## Run every static check
+check_all: check_format check_mod vet check_cross ## Run all static checks
 
 .PHONY: vuln
-vuln: ## Scan dependencies and the standard library for known vulnerabilities
-	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+vuln: ## Scan for known vulnerabilities reachable from this code
+	@go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 ##@ GET
 
 .PHONY: get_version
-get_version: ## Print the version build would stamp into the binary
+get_version: ## Print the version that would be baked into the binary
 	@echo "$(VERSION)"
 
 .PHONY: get_changelog
@@ -102,8 +105,9 @@ get_changelog: ## Print release notes for TAG to stdout (TAG=v1.0.0)
 ##@ CI
 
 .PHONY: ci
-ci: check_all test ## Run every check the lint and test workflows run
+ci: check_all test ## Run everything CI runs
 
 .PHONY: clean
 clean: ## Remove build artefacts
-	rm -rf dist/ install.sh install.ps1 checksums.txt checksums.txt.sigstore.json coverage.out
+	@rm -rf dist install.sh install.ps1 checksums.txt checksums.txt.sigstore.json coverage.out
+	@printf '[*] cleaned\n'
