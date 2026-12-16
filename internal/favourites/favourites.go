@@ -64,18 +64,18 @@ func Load(path string) (*File, error) {
 	}
 	var f File
 	if err := config.Decode(data, &f); err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %q: %w", path, err)
 	}
 	if f.Version != Version {
-		return nil, fmt.Errorf("read %s: version %d: want %d", path, f.Version, Version)
+		return nil, fmt.Errorf("read %q: version %d: want %d", path, f.Version, Version)
 	}
 	seen := make(map[string]bool, len(f.Favourites))
 	for _, fav := range f.Favourites {
 		if err := fav.check(); err != nil {
-			return nil, fmt.Errorf("read %s: %w", path, err)
+			return nil, fmt.Errorf("read %q: %w", path, err)
 		}
 		if seen[fav.Name] {
-			return nil, fmt.Errorf("read %s: favourite %q is saved twice", path, fav.Name)
+			return nil, fmt.Errorf("read %q: favourite %q is saved twice", path, fav.Name)
 		}
 		seen[fav.Name] = true
 	}
@@ -151,7 +151,7 @@ func Save(path string, f *File) error {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
+		return fmt.Errorf("make %q: %w", filepath.Dir(path), err)
 	}
 	return keys.WriteFiles(keys.File{Path: path, Data: append(data, '\n')})
 }

@@ -91,7 +91,7 @@ func Load(path string) (*Config, error) {
 	}
 	c, err := Parse(data)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %q: %w", path, err)
 	}
 	return c, nil
 }
@@ -132,7 +132,7 @@ func Save(path string, c *Config) error {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", filepath.Dir(path), err)
+		return fmt.Errorf("make %q: %w", filepath.Dir(path), err)
 	}
 	return keys.WriteFiles(keys.File{Path: path, Data: append(data, '\n')})
 }
