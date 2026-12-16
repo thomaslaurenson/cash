@@ -260,6 +260,7 @@ func TestSignConfiguredRejects(t *testing.T) {
 
 			args := append(signCmd(tc.args), "--password-stdin", "-n", "admin")
 			stdout, _, err := runHome(t, r.home, fakePassword+"\n", args...)
+			// The message is the check: it names what the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to say %q", tc.args, err, tc.want)
 			}
@@ -295,6 +296,7 @@ func TestSignOneOffRejects(t *testing.T) {
 				args = append([]string{"--address", "https://vault.example.org", "--auth-method", "token"}, args...)
 			}
 			_, _, err := runWith(t, "", signCmd(args)...)
+			// The message is the check: it names the flag the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to name %s", args, err, tc.want)
 			}

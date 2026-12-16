@@ -75,6 +75,7 @@ func TestRootUnknownFlag(t *testing.T) {
 	if err == nil {
 		t.Fatal("run(--no-such-flag) error = nil, want an error")
 	}
+	// The message is the check: cobra names the flag, in an error with no type to match
 	if !strings.Contains(err.Error(), "--no-such-flag") {
 		t.Errorf("error = %v, want it to name the flag", err)
 	}
@@ -643,6 +644,7 @@ func TestSignRejects(t *testing.T) {
 			addr, _ := startVault(t, f)
 
 			stdout, _, err := runWith(t, "secret\n", signCmd(fill(tc.args, addr, "", ""))...)
+			// The message is the check: it names the flag the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("sign %q error = %v, want it to name %s", tc.args, err, tc.want)
 			}

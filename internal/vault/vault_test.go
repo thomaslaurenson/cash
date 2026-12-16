@@ -559,6 +559,7 @@ func TestSignRefused(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
 		t.Fatalf("Sign() error = %v, want an *APIError with status 400", err)
 	}
+	// The message is the check: it carries Vault's own explanation
 	if want := "root is not a valid value"; !strings.Contains(err.Error(), want) {
 		t.Errorf("Sign() error = %q, want Vault's message %q", err, want)
 	}

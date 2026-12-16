@@ -77,6 +77,7 @@ func TestListRejects(t *testing.T) {
 				}
 			}
 			_, _, err := runHome(t, home, "", tc.args...)
+			// The message is the check: it names what the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("cash %q error = %v, want it to say %q", tc.args, err, tc.want)
 			}
