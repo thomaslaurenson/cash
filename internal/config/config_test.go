@@ -96,6 +96,7 @@ func TestParseRejects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := Parse([]byte(tc.data))
+			// The message is the check: it names what in the config the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Parse() error = %v, want it to say %q", err, tc.want)
 			}
@@ -108,6 +109,7 @@ func TestParseRejects(t *testing.T) {
 func TestCheckNames(t *testing.T) {
 	t.Parallel()
 	v := Vault{Address: "https://v", AuthMethod: "ldap", JumpKey: "~/k"}
+	// The message is the check: a flag and a config key are named differently
 	if err := v.Check(Flag); err == nil || err.Error() != "--jump-key needs --jump" {
 		t.Errorf("Check(Flag) = %v, want --jump-key needs --jump", err)
 	}
@@ -155,6 +157,7 @@ func TestLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Load(Path(home))
+	// The message is the check: it names the file the user has to fix
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(".cash", "config.json")) {
 		t.Errorf("Load() error = %v, want it to name the file", err)
 	}

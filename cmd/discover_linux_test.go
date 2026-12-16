@@ -418,6 +418,7 @@ func TestDiscoverFails(t *testing.T) {
 					t.Errorf("sign error = %v, want ErrCancelled", err)
 				}
 			case tc.wantErr != "":
+				// The message is the check: it names what the user has to fix
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Errorf("sign error = %v, want it to say %q", err, tc.wantErr)
 				}

@@ -73,6 +73,7 @@ func TestLoadRejects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := Load(write(t, tc.data))
+			// The message is the check: it names what in the file the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Load() error = %v, want it to say %q", err, tc.want)
 			}
@@ -141,6 +142,7 @@ func TestCheckNew(t *testing.T) {
 				if !errors.Is(err, tc.wantErr) {
 					t.Errorf("CheckNew(%q) = %v, want %v", tc.fav, err, tc.wantErr)
 				}
+			// The message is the check: it says why the name cannot be used
 			case err == nil || !strings.Contains(err.Error(), tc.want):
 				t.Errorf("CheckNew(%q) = %v, want it to say %q", tc.fav, err, tc.want)
 			}

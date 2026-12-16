@@ -81,7 +81,7 @@ func (a *App) settle(ctx context.Context, f signFlags, args, reserved []string, 
 	case f.vault.address != "":
 		err = s.oneOff(f, args)
 	case noConfig:
-		err = fmt.Errorf("no config at %s: write one, or pass --address for a one-off vault", cfgPath)
+		err = fmt.Errorf("no config at %q: write one, or pass --address for a one-off vault", cfgPath)
 	default:
 		err = s.configured(ctx, cfg, f, args, u, progress)
 	}

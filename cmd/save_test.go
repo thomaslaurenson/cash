@@ -180,6 +180,7 @@ func TestSaveVaultRejects(t *testing.T) {
 				"--ca-cert", prod["ca_cert"].(string), "--auth-method", "userpass", "--auth-username", user,
 				"-n", "admin", "--ca", "ssh_ca_management", "--password-stdin"}, tc.extra...)
 			_, _, err := runHome(t, r.home, fakePassword+"\n", args...)
+			// The message is the check: it names the vault or flag the user has to fix
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("save error = %v, want it to say %q", err, tc.want)
 			}
